@@ -1,6 +1,6 @@
-# Ricochet
+# Ricochet Core
 
-Open-source reverse ETL for deterministic warehouse-to-app syncs. Snowflake to Salesforce first.
+Open-source reverse ETL for deterministic warehouse-to-app syncs. Snowflake to Salesforce first. This repository is `ricochet-core`: the reusable core crate plus the self-hosted Ricochet app.
 
 Ricochet reads a modeled table from Snowflake and writes rows to Salesforce, tracking what already landed so unchanged records are skipped. Every record action is logged with a before/after diff, a row hash, and the raw -> model -> destination mapping lineage. One Rust binary serves the API, UI, and scheduler.
 
