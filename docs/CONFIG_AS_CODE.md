@@ -129,5 +129,5 @@ Use `--dry-run` on pull requests and a protected environment with required revie
 
 - No delete/prune, no connection config updates, no drift reporting beyond the printed plan.
 - Notification channels are never pruned; removing one from YAML leaves it in the workspace (delete it from the UI or API).
-- No dbt/dlt job definitions yet; this version covers connections, syncs, and notifications.
+- No dbt/dlt job definitions yet; this version covers connections, syncs, and notifications. A dbt project root path (`project_path`) and multiple dbt projects per repo are planned Cloud runner options, not part of this YAML file yet.
 - Apply needs a reachable API and a workspace API token; it does not connect directly to Postgres.

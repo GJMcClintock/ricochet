@@ -12,7 +12,7 @@ This repository is the **open-source core and self-hosted app** (Apache-2.0). Th
 - `src/` — self-hosted application: HTTP API, token/workspace auth, scheduler, demo lab, migrations, CLI, and embedded UI.
 - `web/`, `brand/`, `docs/`, `migrations/`, `ricochet.example.yml`, `Dockerfile`, `docker-compose.yml` — self-hosted UI, brand kit, docs, schema, and deployment files.
 
-The private cloud repo owns hosted-only concerns: multi-tenant auth/SSO, billing and entitlements, automatic GitHub App config pickup, sandboxed BYO dbt/dlt runners, full cross-system lineage, and hosted support. It must not be needed to build or run this repo.
+The private cloud repo owns hosted-only concerns: multi-tenant auth/SSO, billing and entitlements, automatic GitHub App config pickup, sandboxed BYO dbt/dlt runners, repo-backed dbt docs and lineage (designed to run `dbt compile` and `dbt docs generate` in the sandbox, fail-closed until real adapters are wired, with an optional `project_path` dbt root for monorepos and multiple dbt projects per repo; manifest upload is an optional fallback without repo access), full cross-system lineage, and hosted support. It must not be needed to build or run this repo.
 
 ## What is in this build
 
@@ -144,6 +144,6 @@ Unit tests need no services. Engine/apply tests require a reachable Postgres adm
 - Notifications are best effort with a 10-second timeout: there is no retry queue or per-channel rate limiting yet, and SMTP/Teams/Slack delivery has not been verified against live external services in the test suite.
 - Audit mirroring to Snowflake happens only when the sync's source connection is Snowflake.
 - Ignored-removal keys keep their `record_state` rows so returning keys never duplicate; there is no state garbage-collection job for keys that never return yet.
-- No dbt integration, no Salesforce field-type transforms, and no rate-limit tuning beyond batch/parallelism controls yet.
+- No dbt integration in this OSS core. Cloud's repo-backed dbt docs/lineage sandbox is planned/design and stays fail-closed until real adapters are wired; generated docs HTML, lineage metadata, and capability URLs are kept in Cloud Postgres for the MVP, while raw manifests and logs are not stored. No Salesforce field-type transforms, and no rate-limit tuning beyond batch/parallelism controls yet.
 - The UI was smoke-tested in a real browser for login, overview, demo, sync builder schema/suggest/create, run navigation/polling, record-log filtering, connections, notifications (list and failed test delivery), and light/dark themes. Add-channel form submission, edit-save, delete confirmations, manual connection creation, and live connectors were not exhaustively exercised in the browser.
 - License: this repository and `crates/ricochet-core` are Apache-2.0 (see `LICENSE`). The separate private `ricochet-cloud` companion is proprietary and not part of this distribution.

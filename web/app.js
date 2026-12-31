@@ -485,6 +485,7 @@
       "OIDC, SSO, and RBAC.",
       "Automatic GitHub App pickup of ricochet.yml with push/PR previews, drift detection, approvals, and rollback.",
       "Sandboxed BYO dbt/dlt runtime.",
+      "Repo-backed dbt docs site and lineage graph from sandboxed dbt compile/docs generate.",
       "Full column-level lineage and impact analysis across raw → dbt/dlt → model → Salesforce.",
       "Per-minute runtime with included minutes.",
       "Longer retention and support.",
@@ -565,10 +566,12 @@
       <article class="card card-pad info-card">
         <div class="row-between"><div class="mono-label">dbt</div><span class="pill warning">Planned</span></div>
         <h3>Bring your own dbt</h3>
-        <p class="help">Point at a dbt project or its build artifacts. We plan to run it with an open-source <code class="code-inline">dbt-oss</code> runner (Apache-2.0).</p>
+        <p class="help">Connect a dbt repo or upload build artifacts. Cloud is designed to run it with an open-source <code class="code-inline">dbt-oss</code> runner (Apache-2.0); the runner stays fail-closed until real adapters are wired.</p>
         <ul class="info-list cloud">
-          <li>Ingest <code class="code-inline">manifest.json</code>, <code class="code-inline">catalog.json</code>, compiled SQL, and <code class="code-inline">run_results.json</code>.</li>
-          <li>Derive model- and column-level lineage and impact analysis from those artifacts.</li>
+          <li>With repo access, the sandbox runs <code class="code-inline">dbt compile</code> and <code class="code-inline">dbt docs generate</code> automatically — no manual artifact upload needed.</li>
+          <li>Set an optional dbt root path (<code class="code-inline">project_path</code>) for monorepos, and register multiple dbt projects per repo (one runner project per workspace/kind/name, with <code class="code-inline">project_path</code> as the dbt root).</li>
+          <li>Manifest upload remains an optional fallback for projects without Cloud repo access and does not use the sandbox.</li>
+          <li>Derive model/table-level lineage and impact analysis from the generated artifacts; column-level lineage from compiled SQL is planned.</li>
           <li>No dbt platform or dbt Cloud resale: only open-source dbt tooling is used.</li>
         </ul>
       </article>
@@ -625,7 +628,7 @@
           <ul class="info-list cloud">
             <li>Planned <code class="code-inline">RICOCHET_DBT_*</code> tables hold runtime, status, rows affected where available, thread, and log excerpts or errors.</li>
             <li>The hosted control plane retains only the orchestration and billing metadata it needs: run id, status, timestamps, billed runtime minutes, and config/commit reference.</li>
-            <li>Full dbt logs and profiles are not retained in the control plane. Retention and access stay under the customer's warehouse controls.</li>
+            <li>Raw manifests and full dbt logs and profiles are not retained in the control plane. Retention and access stay under the customer's warehouse controls.</li>
           </ul>
           <div class="runtime-flow" role="img" aria-label="dbt run flows to node timings, status, and logs, then to customer Snowflake stats tables">
             <span class="rf-node src">dbt run</span><span class="rf-arrow" aria-hidden="true">→</span><span class="rf-node">node timings / status / logs</span><span class="rf-arrow" aria-hidden="true">→</span><span class="rf-node dst">customer Snowflake stats tables</span>
@@ -634,14 +637,16 @@
         <article class="card card-pad info-card">
           <div class="row-between"><div class="mono-label">dbt docs</div><span class="pill warning">Planned</span></div>
           <h3>Versioned hosted docs site</h3>
-          <p class="help">Docs generated from the customer's dbt project, tied to a commit or run, and served at a workspace docs URL with access control.</p>
+          <p class="help">Docs generated from the customer's dbt project, tied to a commit, and served at a workspace docs URL with access control.</p>
           <ul class="info-list cloud">
-            <li>Built from dbt manifest, catalog, and docs artifacts, versioned by commit and run.</li>
-            <li>Private by default if desired, with auth in front of the workspace docs URL (for example Cloudflare Access).</li>
-            <li>Prefer serving artifacts from customer-owned storage or a warehouse stage through short-lived access, rather than copying docs content into the control plane.</li>
+            <li>When Cloud has repo access, the sandbox runs <code class="code-inline">dbt compile</code> and <code class="code-inline">dbt docs generate</code> from the connected repository, then returns the manifest/catalog; Cloud builds/renders the hosted docs site and dbt lineage graph from those artifacts.</li>
+            <li>Supports an optional <code class="code-inline">project_path</code> dbt root for monorepos and multiple dbt projects per repo.</li>
+            <li>Manifest upload remains an optional fallback for projects without Cloud repo access and does not use the sandbox.</li>
+            <li>Versioned by commit; private by default if desired, with auth in front of the workspace docs URL (for example Cloudflare Access).</li>
+            <li>Generated docs HTML, lineage metadata, and capability URLs are kept in Cloud Postgres for the MVP; raw manifests and logs are not stored.</li>
           </ul>
-          <div class="runtime-flow" role="img" aria-label="dbt docs artifacts are served as a hosted docs site">
-            <span class="rf-node src">dbt docs artifacts</span><span class="rf-arrow" aria-hidden="true">→</span><span class="rf-node dst">hosted docs site</span>
+          <div class="runtime-flow" role="img" aria-label="Connected dbt repo is compiled and docs-generated in the sandbox, then Cloud renders the hosted docs site and lineage from the returned artifacts">
+            <span class="rf-node src">connected dbt repo</span><span class="rf-arrow" aria-hidden="true">→</span><span class="rf-node">sandbox: dbt compile + docs generate</span><span class="rf-arrow" aria-hidden="true">→</span><span class="rf-node dst">Cloud renders docs + lineage</span>
           </div>
         </article>
       </div>
@@ -651,8 +656,8 @@
           <tbody>
             <tr><td>Orchestration and billing metadata</td><td>Hosted control plane: run id, status, timestamps, billed runtime minutes, config/commit reference</td></tr>
             <tr><td>Per-run / per-node stats, timings, log excerpts, errors</td><td>Customer-owned Snowflake tables when warehouse log/stats sync is enabled</td></tr>
-            <tr><td>Full dbt logs and profiles</td><td>Not retained in the hosted control plane; customer-side retention and access controls apply</td></tr>
-            <tr><td>dbt docs artifacts</td><td>Preferably customer-owned storage or warehouse stage, served via short-lived access at the workspace docs URL</td></tr>
+            <tr><td>Raw dbt manifests and full dbt logs/profiles</td><td>Not retained in the hosted control plane; customer-side retention and access controls apply</td></tr>
+            <tr><td>Generated docs HTML, lineage metadata, capability URLs</td><td>Stored in Cloud Postgres for the MVP; docs HTML is built/rendered by Cloud from artifacts returned by the sandbox (or optional manifest upload)</td></tr>
           </tbody>
         </table>
       </div>
@@ -661,7 +666,7 @@
       <article class="card card-pad info-card">
         <div class="eyebrow">Why sandboxing first</div>
         <h3>No BYO code execution without a sandbox</h3>
-        <p class="secondary" style="margin-top:8px;max-width:78ch">BYO dbt and dlt mean running user-supplied code near warehouse credentials and customer data. Before any of that ships, each job must run in a disposable sandbox with scoped, short-lived credentials, no access to control-plane secrets, default-deny egress, and hard resource limits. Otherwise arbitrary project code could read control-plane secrets, pivot into another workspace, or exhaust shared capacity. That is why the runner stays <span class="pill warning">planned</span> until the sandbox boundary is in place.</p>
+        <p class="secondary" style="margin-top:8px;max-width:78ch">BYO dbt and dlt mean running user-supplied code near warehouse credentials and customer data. Before any of that ships, each job must run in a disposable sandbox with scoped, short-lived credentials, no access to control-plane secrets, default-deny egress, and hard resource limits. Otherwise arbitrary project code could read control-plane secrets, pivot into another workspace, or exhaust shared capacity. That is why the runner stays <span class="pill warning">planned</span> and fail-closed until the sandbox boundary and real adapters are wired.</p>
         <div class="row" style="margin-top:16px"><a class="btn btn-primary" href="#/deploy-security">Deploy &amp; security <span class="arrow" aria-hidden="true">→</span></a><a class="btn" href="#/open-source">Open source vs Cloud</a></div>
       </article>
     </section>`;
