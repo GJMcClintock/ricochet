@@ -1,6 +1,8 @@
 # Snowflake audit logging
 
-Ricochet always writes its control-plane logs to Postgres (`sync_runs`, `record_logs`). When a sync has `logging_enabled=true` **and its source connection is Snowflake or Postgres**, the engine also mirrors the audit trail into that source warehouse, using the same source connection credentials and session database/schema. Postgres audit tables use native `TEXT`, `TIMESTAMPTZ`, `BIGINT`, and `JSONB` columns with the same names below; query them with Postgres syntax (`CHANGED_FIELDS -> 'AnnualRevenue'` etc.) instead of Snowflake `VARIANT`/`FLATTEN` examples.
+Ricochet always writes its control-plane logs to Postgres (`sync_runs`, `record_logs`). When a sync has `logging_enabled=true`, the engine mirrors the audit trail into a warehouse audit target. By default that is the sync's source connection when it is a supported warehouse; a sync can instead set `logging_connection_id` (plus optional `logging_database`/`logging_schema` overrides) to write to a dedicated warehouse connection in the same workspace. Supported audit targets: Snowflake, Postgres, Redshift, BigQuery, Databricks, ClickHouse, and DuckDB.
+
+Table layouts follow the target warehouse: Snowflake uses `VARIANT`/`TIMESTAMP_TZ`; Postgres uses `TEXT`/`TIMESTAMPTZ`/`BIGINT`/`JSONB`; Redshift uses `VARCHAR`/`TIMESTAMPTZ` (JSON strings); BigQuery and Databricks use `STRING`/`TIMESTAMP` (JSON strings); ClickHouse uses `MergeTree` with `String` JSON/timestamp columns; DuckDB uses `VARCHAR`/`TIMESTAMPTZ`. Query Postgres/Redshift with Postgres syntax (`CHANGED_FIELDS`), BigQuery/Databricks with JSON string parsing, and Snowflake with `VARIANT`/`FLATTEN` examples below.
 
 Mirroring is best effort. It runs after the sync's records are processed. Any warehouse failure (missing grants, suspended warehouse, network, read-only Postgres role) is caught, the run still finishes with its sync status intact, and the error text is stored in `sync_runs.logging_error`.
 
@@ -10,7 +12,9 @@ Mirroring is best effort. It runs after the sync's records are processed. Any wa
 
 - The Snowflake role in the connection config has `USAGE` on the session database and schema, `CREATE TABLE` in that schema (for first-run `CREATE TABLE IF NOT EXISTS`), and `INSERT` on the three tables. A running warehouse is required to execute the statements.
 - `RICOCHET_...` tables are created in the connection's configured `database` and `schema`. Qualified table names in `model_table` do not change where audit tables land.
-- Logging is only mirrored when the sync's **source** connection is Snowflake or Postgres. Syncs using the demo source keep Postgres-only control-plane logs.
+- Without a logging target, audit tables are created in the source connection's configured database/schema when the source is a supported warehouse; demo sources keep Postgres-only control-plane logs.
+- To mirror to a dedicated warehouse, set `logging_connection_id` (or `logging_connection` in `ricochet.yml`) to a warehouse connection in the same workspace. Optional `logging_database` and `logging_schema` identifiers override the target config's database/schema before writeback (BigQuery: project/dataset; Databricks: catalog/schema; ClickHouse: database; DuckDB: schema only, no database override).
+- Failed writeback is non-fatal; `logging_error` identifies the configured target connection name (for example `audit target 'Audit Warehouse': ...`).
 
 ## Tables
 
@@ -160,6 +164,6 @@ ORDER BY l.RECORD_KEY;
 
 ## Troubleshooting
 
-- `sync_runs.logging_error` in Postgres has the Snowflake error for the failed mirror. The run's status and row counts are unaffected.
-- Mirroring requires the sync's Snowflake source connection to still decrypt with the current `RICOCHET_ENCRYPTION_KEY`.
-- If the role cannot `CREATE TABLE`, pre-create the three tables (DDL above) or grant the privilege; inserts still require `INSERT`.
+- `sync_runs.logging_error` in Postgres has the target warehouse error for the failed mirror. The run's status and row counts are unaffected.
+- Mirroring requires the configured logging/source connection to still decrypt with the current `RICOCHET_ENCRYPTION_KEY`.
+- If the role cannot `CREATE TABLE`, pre-create the three tables (DDL above) or grant the privilege; inserts still require `INSERT`. For a dedicated logging target, verify the target database/schema overrides exist and are writable by the target connection.

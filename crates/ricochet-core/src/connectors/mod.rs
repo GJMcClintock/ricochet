@@ -1,5 +1,10 @@
+pub mod bigquery;
+pub mod clickhouse;
+pub mod databricks;
 pub mod demo;
+pub mod duckdb;
 pub mod postgres;
+pub mod redshift;
 pub mod salesforce;
 pub mod snowflake;
 
@@ -12,6 +17,7 @@ use serde_json::{Map, Value};
 use sqlx::PgPool;
 use std::collections::BTreeMap;
 use std::fmt;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -172,6 +178,147 @@ pub fn loopback_connectors_allowed() -> bool {
         .unwrap_or(false)
 }
 
+pub(crate) fn valid_host(host: &str) -> bool {
+    if host.is_empty() || host.len() > 253 {
+        return false;
+    }
+    if host.chars().any(|c| {
+        c.is_control()
+            || c.is_whitespace()
+            || matches!(c, '/' | '\\' | '@' | '?' | '#' | '[' | ']' | '%')
+    }) {
+        return false;
+    }
+    if host.parse::<Ipv4Addr>().is_ok() || host.parse::<Ipv6Addr>().is_ok() {
+        return true;
+    }
+    if host.contains(':') {
+        return false;
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    // Reject abbreviated/numeric/hex/octal IPv4 forms that libc resolvers would interpret as an address.
+    if labels.iter().all(|label| is_numeric_label(label)) {
+        return false;
+    }
+    labels.iter().all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && label
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphanumeric)
+            && label
+                .as_bytes()
+                .last()
+                .is_some_and(u8::is_ascii_alphanumeric)
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
+}
+
+fn is_numeric_label(label: &str) -> bool {
+    !label.is_empty()
+        && (label.bytes().all(|b| b.is_ascii_digit())
+            || label
+                .strip_prefix("0x")
+                .or_else(|| label.strip_prefix("0X"))
+                .is_some_and(|hex| !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit())))
+}
+
+pub(crate) fn is_loopback_host(host: &str) -> bool {
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    if let Ok(ip) = host.parse::<Ipv4Addr>() {
+        return ip.is_loopback();
+    }
+    host.parse::<Ipv6Addr>()
+        .is_ok_and(|ip| ip.is_loopback() || ip.to_ipv4_mapped().is_some_and(|ip| ip.is_loopback()))
+}
+
+pub(crate) fn is_forbidden_host(host: &str) -> bool {
+    if host.eq_ignore_ascii_case("metadata.google.internal") {
+        return true;
+    }
+    if let Ok(ip) = host.parse::<Ipv4Addr>() {
+        // Private VPC ranges (10/8, 172.16/12, 192.168/16) stay allowed: customer databases live there.
+        return ip.is_unspecified() || ip.is_link_local();
+    }
+    host.parse::<Ipv6Addr>().is_ok_and(|ip| {
+        ip.is_unspecified()
+            || (ip.segments()[0] & 0xffc0) == 0xfe80
+            || ip
+                .to_ipv4_mapped()
+                .is_some_and(|ip| ip.is_unspecified() || ip.is_link_local())
+    })
+}
+
+/// True only for a bare `http(s)://127.0.0.1:<port>` / `localhost:<port>` URL with no
+/// userinfo, path, query, or fragment. Used for opt-in connector test endpoints.
+pub(crate) fn is_loopback_base_url(raw: &str) -> bool {
+    url::Url::parse(raw).is_ok_and(|parsed| {
+        let host = parsed.host_str().unwrap_or("");
+        let loopback_host = host == "127.0.0.1" || host == "localhost";
+        let scheme_ok = parsed.scheme() == "http" || parsed.scheme() == "https";
+        let path_ok = parsed.path().is_empty() || parsed.path() == "/";
+        loopback_host
+            && scheme_ok
+            && path_ok
+            && parsed.port().is_some()
+            && parsed.username().is_empty()
+            && parsed.password().is_none()
+            && parsed.query().is_none()
+            && parsed.fragment().is_none()
+    })
+}
+
+/// True for an https URL with a host matching `suffix` (exact suffix with at least one label
+/// before it), no userinfo/query/fragment and an optional trailing slash path.
+pub(crate) fn is_https_host_suffix_url(raw: &str, suffix: &str) -> bool {
+    url::Url::parse(raw).is_ok_and(|parsed| {
+        let host = parsed.host_str().unwrap_or("");
+        parsed.scheme() == "https"
+            && host.len() > suffix.len()
+            && host.ends_with(suffix)
+            && host.as_bytes()[host.len() - suffix.len() - 1] == b'.'
+            && valid_host(host)
+            && (parsed.path().is_empty() || parsed.path() == "/")
+            && parsed.port().is_none()
+            && parsed.username().is_empty()
+            && parsed.password().is_none()
+            && parsed.query().is_none()
+            && parsed.fragment().is_none()
+    })
+}
+
+pub(crate) fn key_to_string(value: &Value) -> Option<String> {
+    match value {
+        Value::Null => None,
+        Value::String(s) if s.is_empty() => None,
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        other => Some(other.to_string()),
+    }
+}
+
+pub(crate) fn normalize_cell(value: Value) -> Value {
+    match value {
+        Value::Null => Value::Null,
+        Value::String(s) => Value::String(s),
+        Value::Number(n) => Value::String(n.to_string()),
+        Value::Bool(b) => Value::String(b.to_string()),
+        other => Value::String(other.to_string()),
+    }
+}
+
+/// SQL single-quoted literal with portable escaping. Only used for values we generate (audit
+/// records, validated identifiers), never raw user SQL.
+pub(crate) fn sql_literal(value: &str) -> String {
+    format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'"))
+}
+
 pub fn decrypt_config<T: for<'de> Deserialize<'de>>(
     cipher: &Cipher,
     connection: &ConnectionRow,
@@ -205,6 +352,32 @@ pub async fn build_source(
             let cfg: postgres::PostgresConfig = decrypt_config(cipher, connection)?;
             Ok(Arc::new(postgres::PostgresSource::new(cfg)?))
         }
+        ConnectionKind::BigQuery => {
+            let cfg: bigquery::BigQueryConfig = decrypt_config(cipher, connection)?;
+            Ok(Arc::new(bigquery::BigQuerySource::new(cfg, http.clone())?))
+        }
+        ConnectionKind::Databricks => {
+            let cfg: databricks::DatabricksConfig = decrypt_config(cipher, connection)?;
+            Ok(Arc::new(databricks::DatabricksSource::new(
+                cfg,
+                http.clone(),
+            )?))
+        }
+        ConnectionKind::Redshift => {
+            let cfg: redshift::RedshiftConfig = decrypt_config(cipher, connection)?;
+            Ok(Arc::new(redshift::RedshiftSource::new(cfg)?))
+        }
+        ConnectionKind::ClickHouse => {
+            let cfg: clickhouse::ClickHouseConfig = decrypt_config(cipher, connection)?;
+            Ok(Arc::new(clickhouse::ClickHouseSource::new(
+                cfg,
+                http.clone(),
+            )?))
+        }
+        ConnectionKind::DuckDb => {
+            let cfg: duckdb::DuckDbConfig = decrypt_config(cipher, connection)?;
+            Ok(Arc::new(duckdb::DuckDbSource::new(cfg)?))
+        }
         ConnectionKind::Demo => Ok(Arc::new(demo::DemoSource::new(
             pool.clone(),
             connection.workspace_id,
@@ -235,12 +408,30 @@ pub async fn build_destination(
             connection.workspace_id,
             connection.id,
         ))),
-        ConnectionKind::Snowflake => Err(ConnectorError::new(
-            "a Snowflake connection cannot be used as a destination",
-        )),
-        ConnectionKind::Postgres => Err(ConnectorError::new(
-            "a Postgres connection cannot be used as a destination",
-        )),
+        ConnectionKind::Snowflake
+        | ConnectionKind::Postgres
+        | ConnectionKind::BigQuery
+        | ConnectionKind::Databricks
+        | ConnectionKind::Redshift
+        | ConnectionKind::ClickHouse
+        | ConnectionKind::DuckDb => Err(ConnectorError::new(format!(
+            "a {} connection cannot be used as a destination",
+            kind_label(connection.kind)
+        ))),
+    }
+}
+
+fn kind_label(kind: ConnectionKind) -> &'static str {
+    match kind {
+        ConnectionKind::Snowflake => "Snowflake",
+        ConnectionKind::Postgres => "Postgres",
+        ConnectionKind::BigQuery => "BigQuery",
+        ConnectionKind::Databricks => "Databricks",
+        ConnectionKind::Redshift => "Redshift",
+        ConnectionKind::ClickHouse => "ClickHouse",
+        ConnectionKind::DuckDb => "DuckDB",
+        ConnectionKind::Salesforce => "Salesforce",
+        ConnectionKind::Demo => "demo",
     }
 }
 
@@ -255,6 +446,31 @@ pub fn validate_connection_config(kind: ConnectionKind, config: &Value) -> Resul
         ConnectionKind::Postgres => {
             let cfg: postgres::PostgresConfig = serde_json::from_value(config.clone())
                 .map_err(|e| format!("invalid Postgres config: {e}"))?;
+            cfg.validate()
+        }
+        ConnectionKind::BigQuery => {
+            let cfg: bigquery::BigQueryConfig = serde_json::from_value(config.clone())
+                .map_err(|e| format!("invalid BigQuery config: {e}"))?;
+            cfg.validate()
+        }
+        ConnectionKind::Databricks => {
+            let cfg: databricks::DatabricksConfig = serde_json::from_value(config.clone())
+                .map_err(|e| format!("invalid Databricks config: {e}"))?;
+            cfg.validate()
+        }
+        ConnectionKind::Redshift => {
+            let cfg: redshift::RedshiftConfig = serde_json::from_value(config.clone())
+                .map_err(|e| format!("invalid Redshift config: {e}"))?;
+            cfg.validate()
+        }
+        ConnectionKind::ClickHouse => {
+            let cfg: clickhouse::ClickHouseConfig = serde_json::from_value(config.clone())
+                .map_err(|e| format!("invalid ClickHouse config: {e}"))?;
+            cfg.validate()
+        }
+        ConnectionKind::DuckDb => {
+            let cfg: duckdb::DuckDbConfig = serde_json::from_value(config.clone())
+                .map_err(|e| format!("invalid DuckDB config: {e}"))?;
             cfg.validate()
         }
         ConnectionKind::Salesforce => {
@@ -280,6 +496,38 @@ pub fn connection_detail(kind: ConnectionKind, config: &Value) -> String {
             cfg.map(|c| format!("{}/{} · {}:{}", c.database, c.schema, c.host, c.port))
                 .unwrap_or_default()
         }
+        ConnectionKind::BigQuery => {
+            let cfg: Option<bigquery::BigQueryConfig> = serde_json::from_value(config.clone()).ok();
+            cfg.map(|c| {
+                format!(
+                    "{}/{} · service account {}",
+                    c.project_id, c.dataset, c.client_email
+                )
+            })
+            .unwrap_or_default()
+        }
+        ConnectionKind::Databricks => {
+            let cfg: Option<databricks::DatabricksConfig> =
+                serde_json::from_value(config.clone()).ok();
+            cfg.map(|c| format!("{}/{} · {}", c.catalog, c.schema, c.host))
+                .unwrap_or_default()
+        }
+        ConnectionKind::Redshift => {
+            let cfg: Option<redshift::RedshiftConfig> = serde_json::from_value(config.clone()).ok();
+            cfg.map(|c| format!("{}/{} · {}:{}", c.database, c.schema, c.host, c.port))
+                .unwrap_or_default()
+        }
+        ConnectionKind::ClickHouse => {
+            let cfg: Option<clickhouse::ClickHouseConfig> =
+                serde_json::from_value(config.clone()).ok();
+            cfg.map(|c| format!("{} · {}:{}", c.database, c.host, c.port))
+                .unwrap_or_default()
+        }
+        ConnectionKind::DuckDb => {
+            let cfg: Option<duckdb::DuckDbConfig> = serde_json::from_value(config.clone()).ok();
+            cfg.map(|c| format!("{} · schema {}", c.path, c.effective_schema()))
+                .unwrap_or_default()
+        }
         ConnectionKind::Salesforce => {
             let cfg: Option<salesforce::SalesforceConfig> =
                 serde_json::from_value(config.clone()).ok();
@@ -287,6 +535,62 @@ pub fn connection_detail(kind: ConnectionKind, config: &Value) -> String {
                 .unwrap_or_default()
         }
         ConnectionKind::Demo => "local demo connector".into(),
+    }
+}
+
+/// Execute an arbitrary read-only SQL query against a warehouse connection and return rows as
+/// JSON objects. Caller-controlled SQL must come only from trusted code (for example the hosted
+/// dlt/reader service); this helper performs no SQL parsing or read-only enforcement.
+pub async fn query_warehouse_json(
+    connection: &ConnectionRow,
+    cipher: &Cipher,
+    http: &reqwest::Client,
+    sql: &str,
+) -> Result<Vec<Map<String, Value>>, ConnectorError> {
+    if sql.trim().is_empty() {
+        return Err(ConnectorError::new("query SQL is required"));
+    }
+    match connection.kind {
+        ConnectionKind::Snowflake => {
+            let cfg: snowflake::SnowflakeConfig = decrypt_config(cipher, connection)?;
+            snowflake::SnowflakeSource::new(cfg, http.clone())?
+                .query_json(sql)
+                .await
+        }
+        ConnectionKind::Postgres => {
+            let cfg: postgres::PostgresConfig = decrypt_config(cipher, connection)?;
+            postgres::PostgresSource::new(cfg)?.query_json(sql).await
+        }
+        ConnectionKind::BigQuery => {
+            let cfg: bigquery::BigQueryConfig = decrypt_config(cipher, connection)?;
+            bigquery::BigQuerySource::new(cfg, http.clone())?
+                .query_json(sql)
+                .await
+        }
+        ConnectionKind::Databricks => {
+            let cfg: databricks::DatabricksConfig = decrypt_config(cipher, connection)?;
+            databricks::DatabricksSource::new(cfg, http.clone())?
+                .query_json(sql)
+                .await
+        }
+        ConnectionKind::Redshift => {
+            let cfg: redshift::RedshiftConfig = decrypt_config(cipher, connection)?;
+            redshift::RedshiftSource::new(cfg)?.query_json(sql).await
+        }
+        ConnectionKind::ClickHouse => {
+            let cfg: clickhouse::ClickHouseConfig = decrypt_config(cipher, connection)?;
+            clickhouse::ClickHouseSource::new(cfg, http.clone())?
+                .query_json(sql)
+                .await
+        }
+        ConnectionKind::DuckDb => {
+            let cfg: duckdb::DuckDbConfig = decrypt_config(cipher, connection)?;
+            duckdb::DuckDbSource::new(cfg)?.query_json(sql).await
+        }
+        ConnectionKind::Demo | ConnectionKind::Salesforce => Err(ConnectorError::new(format!(
+            "a {} connection cannot run warehouse SQL queries",
+            kind_label(connection.kind)
+        ))),
     }
 }
 

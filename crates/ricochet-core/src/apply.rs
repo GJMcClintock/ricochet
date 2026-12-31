@@ -94,6 +94,12 @@ pub struct ConfigSync {
     pub parallelism: i32,
     #[serde(default = "default_true")]
     pub logging_enabled: bool,
+    #[serde(default)]
+    pub logging_connection: Option<String>,
+    #[serde(default)]
+    pub logging_database: Option<String>,
+    #[serde(default)]
+    pub logging_schema: Option<String>,
     #[serde(default = "default_true")]
     pub enabled: bool,
 }
@@ -293,6 +299,12 @@ struct ApiSync {
     batch_size: i32,
     parallelism: i32,
     logging_enabled: bool,
+    #[serde(default)]
+    logging_connection_id: Option<Uuid>,
+    #[serde(default)]
+    logging_database: Option<String>,
+    #[serde(default)]
+    logging_schema: Option<String>,
     enabled: bool,
 }
 
@@ -333,6 +345,7 @@ fn sync_input(
     sync: &ConfigSync,
     source_connection_id: Uuid,
     destination_connection_id: Uuid,
+    logging_connection_id: Option<Uuid>,
 ) -> Result<SyncInput, ApplyError> {
     let mappings = sync
         .mappings
@@ -361,6 +374,19 @@ fn sync_input(
         batch_size: sync.batch_size,
         parallelism: sync.parallelism,
         logging_enabled: sync.logging_enabled,
+        logging_connection_id,
+        logging_database: sync
+            .logging_database
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        logging_schema: sync
+            .logging_schema
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
         enabled: sync.enabled,
     })
 }
@@ -382,6 +408,9 @@ fn same_sync(existing: &ApiSync, input: &SyncInput, mappings: &Value) -> bool {
         && existing.batch_size == input.batch_size
         && existing.parallelism == input.parallelism
         && existing.logging_enabled == input.logging_enabled
+        && existing.logging_connection_id == input.logging_connection_id
+        && existing.logging_database == input.logging_database
+        && existing.logging_schema == input.logging_schema
         && existing.enabled == input.enabled
 }
 
@@ -569,7 +598,26 @@ pub async fn apply_config(
         let destination = connections
             .get(sync.destination.trim())
             .ok_or_else(|| ApplyError::MissingConnection(sync.destination.trim().to_string()))?;
-        let input = sync_input(sync, source.0, destination.0)?;
+        let logging_connection_id = match sync
+            .logging_connection
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(name) => {
+                let (id, kind) = connections
+                    .get(name)
+                    .ok_or_else(|| ApplyError::MissingConnection(name.to_string()))?;
+                if !kind.is_warehouse() {
+                    return Err(ApplyError::Config(format!(
+                        "logging connection '{name}' must be a warehouse connection"
+                    )));
+                }
+                Some(*id)
+            }
+            None => None,
+        };
+        let input = sync_input(sync, source.0, destination.0, logging_connection_id)?;
         validate_sync_input(&input, source.1, destination.1).map_err(ApplyError::Config)?;
         let mappings = serde_json::to_value(&input.mappings)
             .map_err(|e| ApplyError::Config(format!("could not encode mappings: {e}")))?;
@@ -628,6 +676,9 @@ pub async fn apply_config(
                     batch_size: input.batch_size,
                     parallelism: input.parallelism,
                     logging_enabled: input.logging_enabled,
+                    logging_connection_id: input.logging_connection_id,
+                    logging_database: input.logging_database.clone(),
+                    logging_schema: input.logging_schema.clone(),
                     enabled: input.enabled,
                 },
             );
@@ -825,6 +876,25 @@ syncs:
             .unwrap_err()
             .to_string()
             .contains("more than once"));
+    }
+
+    #[test]
+    fn parses_optional_logging_target_fields() {
+        let yaml = format!(
+            "{MINIMAL}    logging_connection: warehouse\n    logging_database: ANALYTICS\n    logging_schema: AUDIT\n"
+        );
+        let parsed = ConfigFile::parse(
+            &yaml,
+            &env(&[(
+                "SNOWFLAKE_PRIVATE_KEY",
+                "-----BEGIN PRIVATE KEY-----\nkey\n-----END PRIVATE KEY-----",
+            )]),
+        )
+        .unwrap();
+        let sync = &parsed.syncs[0];
+        assert_eq!(sync.logging_connection.as_deref(), Some("warehouse"));
+        assert_eq!(sync.logging_database.as_deref(), Some("ANALYTICS"));
+        assert_eq!(sync.logging_schema.as_deref(), Some("AUDIT"));
     }
 
     #[test]

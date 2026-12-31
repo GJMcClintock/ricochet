@@ -25,7 +25,7 @@ version: 1
 
 connections:
   - name: warehouse
-    kind: snowflake            # snowflake | postgres | salesforce | demo
+    kind: snowflake            # snowflake | postgres | bigquery | databricks | redshift | clickhouse | duckdb | salesforce | demo
     config:                    # same config shape as POST /api/connections
       account: ${SNOWFLAKE_ACCOUNT}
       user: ${SNOWFLAKE_USER}
@@ -50,6 +50,10 @@ syncs:
     batch_size: 200
     parallelism: 4
     logging_enabled: true
+    # Optional dedicated audit target (by connection name, same workspace):
+    # logging_connection: audit_warehouse
+    # logging_database: ANALYTICS
+    # logging_schema: AUDIT
     enabled: true
     mappings:
       - {raw_column: acct_name, model_column: account_name, destination_field: Name}
@@ -64,7 +68,7 @@ notifications:
     enabled: true                # default if omitted
 ```
 
-Defaults for omitted sync fields match the API: `delete_behavior: ignore`, `initial_sync_mode: hash_diff`, no schedule, `batch_size: 200`, `parallelism: 4`, logging and enabled true.
+Defaults for omitted sync fields match the API: `delete_behavior: ignore`, `initial_sync_mode: hash_diff`, no schedule, `batch_size: 200`, `parallelism: 4`, logging and enabled true, and no logging target/overrides (mirror to source connection). `logging_connection` references a warehouse connection by name (declared in the file or already in the workspace); `logging_database`/`logging_schema` require it and must be simple identifiers. See [`SNOWFLAKE_LOGGING.md`](SNOWFLAKE_LOGGING.md).
 
 Notification defaults: `events: [failed, partial]` (success is opt-in) and `enabled: true`. `config` uses the same shapes as the API: `{webhook_url}` for `slack` and `teams`; `{host, port, username?, password?, from, to, tls?}` for `email` (`tls` defaults to `starttls`; username/password are optional together). `apply` normalizes defaults (for example email `tls: starttls`) before sending. Config validation is enforced by the API.
 

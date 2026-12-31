@@ -1,8 +1,9 @@
 use crate::config::Cipher;
 use crate::connectors::{
-    self, postgres::PostgresConfig, postgres::PostgresSource, snowflake::SnowflakeConfig,
-    snowflake::SnowflakeSource, AuditRecord, AuditRun, ConnectorError, Destination, RecordOutcome,
-    WriteAction, WriteActionKind,
+    self, bigquery::BigQuerySource, clickhouse::ClickHouseSource, databricks::DatabricksSource,
+    duckdb::DuckDbSource, postgres::PostgresConfig, postgres::PostgresSource,
+    redshift::RedshiftSource, snowflake::SnowflakeConfig, snowflake::SnowflakeSource, AuditRecord,
+    AuditRun, ConnectorError, Destination, RecordOutcome, WriteAction, WriteActionKind,
 };
 use crate::models::*;
 use chrono::{DateTime, Utc};
@@ -493,16 +494,23 @@ impl Engine {
         .execute(&self.pool)
         .await?;
 
-        // Mirror failed runs to the warehouse source as well, when the sync can still be loaded.
+        // Mirror failed runs to the configured logging target (or the source warehouse) when the
+        // sync can still be loaded.
         let Ok(sync) = load_sync(&self.pool, workspace_id, sync_id).await else {
             return Ok(());
         };
         let Ok(run) = load_run(&self.pool, workspace_id, run_id).await else {
             return Ok(());
         };
-        if let Ok(source_conn) =
-            load_connection(&self.pool, workspace_id, sync.source_connection_id).await
-        {
+        let source_conn =
+            match load_connection(&self.pool, workspace_id, sync.source_connection_id).await {
+                Ok(conn) => Some(conn),
+                Err(_) => match sync.logging_connection_id {
+                    Some(id) => load_connection(&self.pool, workspace_id, id).await.ok(),
+                    None => None,
+                },
+            };
+        if let Some(source_conn) = source_conn {
             let audit = AuditRun {
                 run_id,
                 workspace_id,
@@ -555,14 +563,37 @@ impl Engine {
         audit: &AuditRun,
         logs: &[LogDraft],
     ) {
-        if !sync.logging_enabled
-            || !matches!(
-                source_conn.kind,
-                ConnectionKind::Snowflake | ConnectionKind::Postgres
-            )
-        {
+        if !sync.logging_enabled {
             return;
         }
+        let target_conn = match sync.logging_connection_id {
+            Some(id) => match load_connection(&self.pool, sync.workspace_id, id).await {
+                Ok(conn) => conn,
+                Err(err) => {
+                    self.record_logging_error(
+                        audit.run_id,
+                        format!("audit target connection '{id}' could not be loaded: {err}"),
+                    )
+                    .await;
+                    return;
+                }
+            },
+            None => source_conn.clone(),
+        };
+        if !target_conn.kind.is_warehouse() {
+            if sync.logging_connection_id.is_some() {
+                self.record_logging_error(
+                    audit.run_id,
+                    format!(
+                        "audit target connection '{}' is not a warehouse connection",
+                        target_conn.name
+                    ),
+                )
+                .await;
+            }
+            return;
+        }
+        let target_name = target_conn.name.clone();
         let result: Result<(), ConnectorError> = async {
             let records: Vec<AuditRecord> = logs
                 .iter()
@@ -581,32 +612,116 @@ impl Engine {
                     occurred_at: Utc::now(),
                 })
                 .collect();
-            match source_conn.kind {
+            match target_conn.kind {
                 ConnectionKind::Snowflake => {
-                    let cfg: SnowflakeConfig =
-                        connectors::decrypt_config(&self.cipher, source_conn)?;
+                    let mut cfg: SnowflakeConfig =
+                        connectors::decrypt_config(&self.cipher, &target_conn)?;
+                    if let Some(db) = sync.logging_database.as_deref() {
+                        cfg.database = db.trim().to_string();
+                    }
+                    if let Some(schema) = sync.logging_schema.as_deref() {
+                        cfg.schema = schema.trim().to_string();
+                    }
                     SnowflakeSource::new(cfg, self.http.clone())?
                         .write_audit(audit, &records)
                         .await
                 }
                 ConnectionKind::Postgres => {
-                    let cfg: PostgresConfig =
-                        connectors::decrypt_config(&self.cipher, source_conn)?;
+                    let mut cfg: PostgresConfig =
+                        connectors::decrypt_config(&self.cipher, &target_conn)?;
+                    if let Some(db) = sync.logging_database.as_deref() {
+                        cfg.database = db.trim().to_string();
+                    }
+                    if let Some(schema) = sync.logging_schema.as_deref() {
+                        cfg.schema = schema.trim().to_string();
+                    }
                     PostgresSource::new(cfg)?.write_audit(audit, &records).await
+                }
+                ConnectionKind::Redshift => {
+                    let mut cfg: crate::connectors::redshift::RedshiftConfig =
+                        connectors::decrypt_config(&self.cipher, &target_conn)?;
+                    if let Some(db) = sync.logging_database.as_deref() {
+                        cfg.database = db.trim().to_string();
+                    }
+                    if let Some(schema) = sync.logging_schema.as_deref() {
+                        cfg.schema = schema.trim().to_string();
+                    }
+                    RedshiftSource::new(cfg)?.write_audit(audit, &records).await
+                }
+                ConnectionKind::BigQuery => {
+                    let mut cfg: crate::connectors::bigquery::BigQueryConfig =
+                        connectors::decrypt_config(&self.cipher, &target_conn)?;
+                    if let Some(db) = sync.logging_database.as_deref() {
+                        cfg.project_id = db.trim().to_string();
+                    }
+                    if let Some(schema) = sync.logging_schema.as_deref() {
+                        cfg.dataset = schema.trim().to_string();
+                    }
+                    BigQuerySource::new(cfg, self.http.clone())?
+                        .write_audit(audit, &records)
+                        .await
+                }
+                ConnectionKind::Databricks => {
+                    let mut cfg: crate::connectors::databricks::DatabricksConfig =
+                        connectors::decrypt_config(&self.cipher, &target_conn)?;
+                    if let Some(db) = sync.logging_database.as_deref() {
+                        cfg.catalog = db.trim().to_string();
+                    }
+                    if let Some(schema) = sync.logging_schema.as_deref() {
+                        cfg.schema = schema.trim().to_string();
+                    }
+                    DatabricksSource::new(cfg, self.http.clone())?
+                        .write_audit(audit, &records)
+                        .await
+                }
+                ConnectionKind::ClickHouse => {
+                    let mut cfg: crate::connectors::clickhouse::ClickHouseConfig =
+                        connectors::decrypt_config(&self.cipher, &target_conn)?;
+                    if let Some(db) = sync
+                        .logging_database
+                        .as_deref()
+                        .or(sync.logging_schema.as_deref())
+                    {
+                        cfg.database = db.trim().to_string();
+                    }
+                    ClickHouseSource::new(cfg, self.http.clone())?
+                        .write_audit(audit, &records)
+                        .await
+                }
+                ConnectionKind::DuckDb => {
+                    let mut cfg: crate::connectors::duckdb::DuckDbConfig =
+                        connectors::decrypt_config(&self.cipher, &target_conn)?;
+                    if sync.logging_database.is_some() {
+                        return Err(ConnectorError::new(
+                            "logging_database override is not supported for DuckDB audit targets",
+                        ));
+                    }
+                    if let Some(schema) = sync.logging_schema.as_deref() {
+                        cfg.schema = Some(schema.trim().to_string());
+                    }
+                    DuckDbSource::new(cfg)?.write_audit(audit, &records).await
                 }
                 _ => Ok(()),
             }
         }
         .await;
         if let Err(err) = result {
-            let message: String = err.0.chars().take(2000).collect();
-            tracing::warn!(run_id = %audit.run_id, error = %message, "warehouse audit logging failed");
-            let _ = sqlx::query("UPDATE sync_runs SET logging_error = $1 WHERE id = $2")
-                .bind(&message)
-                .bind(audit.run_id)
-                .execute(&self.pool)
-                .await;
+            self.record_logging_error(
+                audit.run_id,
+                format!("audit target '{target_name}': {}", err.0),
+            )
+            .await;
         }
+    }
+
+    async fn record_logging_error(&self, run_id: Uuid, message: String) {
+        let message: String = message.chars().take(2000).collect();
+        tracing::warn!(%run_id, error = %message, "warehouse audit logging failed");
+        let _ = sqlx::query("UPDATE sync_runs SET logging_error = $1 WHERE id = $2")
+            .bind(&message)
+            .bind(run_id)
+            .execute(&self.pool)
+            .await;
     }
 
     async fn persist_batch(

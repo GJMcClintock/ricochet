@@ -72,7 +72,7 @@ Do **not** set `RICOCHET_API_TOKEN` on a hosted multi-tenant deployment. It is a
 
 - `GET /healthz` and `GET /api/health` are unauthenticated and return `{"status":"ok","service":"ricochet","version":"..."}`. They do not check the database; use them for liveness and a Postgres check for readiness.
 - Set `RUST_LOG` (default `ricochet=info,tower_http=info`) and ship stdout/stderr logs.
-- Per-run history, per-record logs, and Snowflake audit mirroring are available in-product. `sync_runs.logging_error` records non-fatal Snowflake audit failures.
+- Per-run history, per-record logs, and warehouse audit mirroring are available in-product. `sync_runs.logging_error` records non-fatal audit failures with the target connection name.
 
 ## Security checklist
 
@@ -87,12 +87,12 @@ Do **not** set `RICOCHET_API_TOKEN` on a hosted multi-tenant deployment. It is a
 - `RICOCHET_API_TOKEN` is a shared bootstrap credential. Leave it unset on hosted deployments; the app does not yet refuse to boot with it set in production.
 - Only connection and notification channel configs are encrypted at rest (ChaCha20-Poly1305, one deployment-wide key, workspace id as AAD). `record_state`, `record_logs.fields`, `sync_runs`, `notification_deliveries` metadata, and demo tables contain customer data in plaintext, and one key compromise decrypts every workspace's connector credentials and webhook/SMTP secrets. Use an encrypted managed Postgres with restricted network/backup access; per-workspace envelope encryption with KMS is a hosted hardening step not yet implemented.
 - The app does not enforce TLS on `DATABASE_URL`; use `sslmode=require` (or stronger) for hosted Postgres. `BIND_ADDR=0.0.0.0:8080` is plain HTTP and must sit behind a TLS terminator such as Cloudflare.
-- Connector URLs are constrained (Snowflake account identifiers or opt-in loopback test URLs; Salesforce `*.salesforce.com` or opt-in loopback test URLs). `RICOCHET_ALLOW_LOOPBACK_CONNECTORS` must stay false in production. Outbound HTTP follows redirects and has no response-byte cap yet; egress policy and response caps are recommended hardening.
+- Connector URLs are constrained (Snowflake account identifiers, Databricks `*.databricks.com`, Salesforce `*.salesforce.com`, or opt-in loopback test URLs; BigQuery/Databricks loopback base overrides are test-only). `RICOCHET_ALLOW_LOOPBACK_CONNECTORS` must stay false in production. DuckDB reads/writes local file paths, so avoid exposing DuckDB connections in multi-tenant hosted workspaces unless filesystem access is sandboxed. Outbound HTTP follows redirects and has no response-byte cap yet; egress policy and response caps are recommended hardening.
 
 ## Current limits for hosted operation
 
 - No built-in usage metering, billing, SSO, or admin UI; provision and revoke via CLI/SQL.
 - Source fetches load all rows into memory; very large models need worker memory planning until streaming lands.
 - Cron schedules are 5-field and UTC only.
-- Live Snowflake/Salesforce behavior and Snowflake audit writeback have not been verified against production accounts in this build.
+- Live cloud connector behavior (Snowflake, Salesforce, BigQuery, Databricks, ClickHouse) and warehouse audit writeback have not been verified against production accounts in this build.
 - The sandboxed dbt runner (including repo-backed dbt docs and lineage generation) is planned/design only and fail-closed until real adapters are wired.

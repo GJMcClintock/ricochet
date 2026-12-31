@@ -23,10 +23,10 @@ Exceptions: `GET /healthz` and `GET /api/health` need no auth. The UI at `/` sto
 | GET | `/api/connections` | Summaries: `id`, `kind`, `name`, `created_at`, non-secret `detail`, `demo_role` (`source`, `destination`, or `null`). Secrets are never returned. |
 | POST | `/api/connections` | Body `{kind, name, config}`. Returns 201 with the summary. |
 | DELETE | `/api/connections/{id}` | 204. Returns 409 if any sync uses the connection. |
-| GET | `/api/connections/{id}/columns?table=` | Source schema: `{"columns":[{name, data_type}]}`. Demo returns columns from stored rows; Snowflake introspects the table. |
+| GET | `/api/connections/{id}/columns?table=` | Source schema: `{"columns":[{name, data_type}]}`. Demo returns columns from stored rows; warehouse connections introspect the table via `information_schema`/`system.columns`. |
 | GET | `/api/connections/{id}/fields?object=` | Destination fields: `{"fields":[{name,label,data_type,external_id,createable,updateable,nillable}]}`. |
 
-`kind` is `snowflake`, `postgres`, `salesforce`, or `demo`. The config is encrypted at rest with ChaCha20-Poly1305 using `RICOCHET_ENCRYPTION_KEY`, with the workspace id as AAD. API-created demo connections ignore config and store `{}` (usable on either side); seeded demo connections store their `source`/`destination` role.
+`kind` is `snowflake`, `postgres`, `bigquery`, `databricks`, `redshift`, `clickhouse`, `duckdb`, `salesforce`, or `demo`. The config is encrypted at rest with ChaCha20-Poly1305 using `RICOCHET_ENCRYPTION_KEY`, with the workspace id as AAD. API-created demo connections ignore config and store `{}` (usable on either side); seeded demo connections store their `source`/`destination` role.
 
 Snowflake config (`source` only):
 
@@ -68,6 +68,95 @@ Postgres config (`source` only):
 
 `port` defaults to `5432` and `ssl_mode` defaults to `prefer` (`disable` | `prefer` | `require`; use `require` for hosted Postgres). `host` must be a hostname or IPv4 address with no scheme, path, port, or userinfo. `database`, `schema`, and `user` must be simple identifiers. Loopback hosts (`localhost`, `127.0.0.0/8`) require the test-only `RICOCHET_ALLOW_LOOPBACK_CONNECTORS=true` switch. Table names may be `table`, `schema.table`, or `database.schema.table` (database must match config). The connection summary only exposes `database/schema · host:port`, never the password.
 
+Redshift config (`source` only):
+
+```json
+{
+  "kind": "redshift",
+  "name": "Redshift",
+  "config": {
+    "host": "cluster.example.us-east-1.redshift.amazonaws.com",
+    "port": 5439,
+    "database": "analytics",
+    "schema": "mart",
+    "user": "ricochet_reader",
+    "password": "...",
+    "ssl_mode": "require"
+  }
+}
+```
+
+`port` defaults to `5439` and `ssl_mode` defaults to `require` (override with `prefer`/`disable` only for trusted networks). Redshift uses the Postgres wire protocol and shares Postgres host/identifier validation; customer Redshift Serverless hosts on private VPC addresses are allowed, while unspecified/link-local/metadata targets are rejected. Loopback hosts require the test-only `RICOCHET_ALLOW_LOOPBACK_CONNECTORS=true` switch. Audit tables use `VARCHAR`/`TIMESTAMPTZ` (JSON stored as VARCHAR strings) because Redshift has no JSONB.
+
+BigQuery config (`source` only):
+
+```json
+{
+  "kind": "bigquery",
+  "name": "BigQuery",
+  "config": {
+    "project_id": "my-project",
+    "dataset": "analytics",
+    "client_email": "ricochet@my-project.iam.gserviceaccount.com",
+    "private_key_pem": "-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----"
+  }
+}
+```
+
+Signs a service-account RS256 JWT, exchanges it at `https://oauth2.googleapis.com/token`, calls `jobs.query`/`queries` with `useLegacySql=false`, polls incomplete jobs, and reads `INFORMATION_SCHEMA.COLUMNS`. Audit tables land in the configured dataset (or `logging_database`/`logging_schema` overrides, mapped to project/dataset) with JSON stored as `STRING` and `TIMESTAMP` columns. Optional `base_url`/`token_url` config fields exist only for loopback mock tests and are rejected unless loopback connectors are enabled.
+
+Databricks config (`source` only):
+
+```json
+{
+  "kind": "databricks",
+  "name": "Databricks",
+  "config": {
+    "host": "dbc-xxxx.cloud.databricks.com",
+    "warehouse_id": "abc123",
+    "catalog": "main",
+    "schema": "mart",
+    "auth": { "token": "dapi..." }
+  }
+}
+```
+
+`auth` is either `{"token":"..."}` (PAT) or OAuth M2M `{"client_id":"...","client_secret":"..."}` (exchanged at `/oidc/v1/token`). `host` must be an `https://<workspace>.databricks.com` URL; loopback test URLs require the loopback switch. Queries use the Statement Execution API (`POST /api/2.0/sql/statements`, poll `/api/2.0/sql/statements/{id}`, `format=JSON_ARRAY`), columns come from `information_schema.columns`, and audit tables are Delta tables with JSON `STRING` columns.
+
+ClickHouse config (`source` only):
+
+```json
+{
+  "kind": "clickhouse",
+  "name": "ClickHouse",
+  "config": {
+    "host": "clickhouse.internal.example.com",
+    "port": 8123,
+    "database": "analytics",
+    "user": "ricochet",
+    "password": "...",
+    "secure": true
+  }
+}
+```
+
+`port` defaults to `8123`, `secure` defaults to `true` (HTTPS; set `false` only for local/test HTTP). Queries use the HTTP interface with `X-ClickHouse-User`/`X-ClickHouse-Key`, `FORMAT JSON` for reads and `FORMAT JSONEachRow` for audit inserts. Audit tables use `MergeTree` with JSON `String` columns; timestamps are stored as RFC3339 strings. Loopback hosts require the loopback switch.
+
+DuckDB config (`source` only):
+
+```json
+{
+  "kind": "duckdb",
+  "name": "Local DuckDB",
+  "config": {
+    "path": "/data/warehouse.duckdb",
+    "schema": "main"
+  }
+}
+```
+
+`path` must be a persistent file path (control-free, `:memory:` rejected); `schema` defaults to `main`. This connector reads and writes local files and is intended for single-tenant/self-hosted installs where the operator controls filesystem access. Audit tables use `TIMESTAMPTZ`/`VARCHAR`.
+
 Salesforce config (`destination` only):
 
 ```json
@@ -84,6 +173,18 @@ Salesforce config (`destination` only):
 ```
 
 `login_url` defaults to `https://login.salesforce.com` and `api_version` to `63.0`. It must be an `https://*.salesforce.com` URL. A loopback `http://localhost:<port>` / `http://127.0.0.1:<port>` URL is accepted only when the test-only `RICOCHET_ALLOW_LOOPBACK_CONNECTORS=true` switch is set; it is disabled by default. Other hosts, credentials in the URL, queries, and fragments are rejected to prevent SSRF. Auth is OAuth 2.0 client credentials; the access token is cached for a conservative lifetime (at most 30 minutes) and refreshed for long runs. Writes use Bulk API 2.0 ingest jobs: insert/upsert match results by the echoed CSV fields (key, case-insensitive key, or a unique field signature), while update/clear/delete match by Salesforce `Id`.
+
+### Core query helper (`ricochet-core`)
+
+Trusted Rust callers (for example a hosted dlt/reader service) can execute a read-only SQL query against a warehouse connection and get rows as JSON objects:
+
+```rust
+use ricochet_core::connectors::query_warehouse_json;
+
+let rows = query_warehouse_json(&connection_row, &cipher, &http_client, "SELECT ...").await?;
+```
+
+It decrypts the connection config by kind (Snowflake, Postgres, BigQuery, Databricks, Redshift, ClickHouse, DuckDB) and does not parse or enforce read-only SQL; SQL must be caller-controlled by trusted code, never raw user input. Demo/Salesforce connections are rejected.
 
 ## Smart mapping
 
@@ -129,11 +230,14 @@ Normalization covers camelCase/snake_case, the Salesforce `__c` suffix, and alia
   "batch_size": 200,
   "parallelism": 4,
   "logging_enabled": true,
+  "logging_connection_id": null,
+  "logging_database": null,
+  "logging_schema": null,
   "enabled": true
 }
 ```
 
-- `source_connection_id` must be a Snowflake, Postgres, or demo connection; `destination_connection_id` must be Salesforce or demo.
+- `source_connection_id` must be a Snowflake, Postgres, BigQuery, Databricks, Redshift, ClickHouse, DuckDB, or demo connection; `destination_connection_id` must be Salesforce or demo.
 - `raw_table`, `model_table`: simple identifiers or up to three dot-separated parts (`DB.SCHEMA.TABLE`). Table names use letters, digits, `_`, `$`. `raw_table` is lineage origin only and is never queried; the engine queries `model_table`.
 - The engine runs `SELECT key_column AS "__key", <each model_column> AS cN FROM model_table`. `key_column` is excluded from `mappings`, as is `key_field`.
 - `mappings`: 1..500 entries. Each `model_column` and `destination_field` may appear once. Names must be valid identifiers. `destination_field` cannot equal `key_field`.
@@ -143,6 +247,7 @@ Normalization covers camelCase/snake_case, the Salesforce `__c` suffix, and alia
 - `schedule_cron`: nullable standard 5-field cron, evaluated in UTC.
 - `batch_size`: 1..10000 (default 200). `parallelism`: 1..32 (default 4).
 - `logging_enabled` default true; `enabled` default true.
+- `logging_connection_id` (nullable) selects a dedicated audit/log warehouse in the same workspace. It must be a warehouse kind; omitting it mirrors audit tables to the source connection. `logging_database` and `logging_schema` are optional simple identifiers that override the target config's database/schema before writeback (mapped to project/dataset for BigQuery, catalog/schema for Databricks, database for ClickHouse, schema for DuckDB; DuckDB rejects a database override). Setting either override requires `logging_connection_id`. Audit writeback supports Snowflake, Postgres, Redshift, BigQuery, Databricks, ClickHouse, and DuckDB; failures are non-fatal and recorded in `logging_error` with the target connection name.
 
 ## Runs
 

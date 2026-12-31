@@ -432,7 +432,7 @@ async fn delete_connection(
 ) -> Result<StatusCode, ApiError> {
     let _ = load_connection(&state.pool, ws.id, id).await?;
     let used: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM syncs WHERE workspace_id = $1 AND (source_connection_id = $2 OR destination_connection_id = $2)",
+        "SELECT count(*) FROM syncs WHERE workspace_id = $1 AND (source_connection_id = $2 OR destination_connection_id = $2 OR logging_connection_id = $2)",
     )
     .bind(ws.id)
     .bind(id)
@@ -592,6 +592,25 @@ async fn validate_sync_dependencies(
             "this demo connection is a source and cannot be used as the destination",
         ));
     }
+    if let Some(logging_id) = input.logging_connection_id {
+        let target: Option<ConnectionRow> =
+            sqlx::query_as("SELECT * FROM connections WHERE workspace_id = $1 AND id = $2")
+                .bind(ws)
+                .bind(logging_id)
+                .fetch_optional(&state.pool)
+                .await
+                .map_err(|e| ApiError::internal("load logging connection", e))?;
+        let target = target.ok_or_else(|| {
+            ApiError::bad_request(
+                "logging_connection_id must reference a connection in this workspace",
+            )
+        })?;
+        if !target.kind.is_warehouse() {
+            return Err(ApiError::bad_request(
+                "logging_connection_id must be a warehouse connection",
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -609,8 +628,8 @@ async fn create_sync(
     let result = sqlx::query_as::<_, Sync>(
         "INSERT INTO syncs (id, workspace_id, name, source_connection_id, destination_connection_id, raw_table, model_table, \
          destination_object, key_column, key_field, mappings, sync_mode, delete_behavior, initial_sync_mode, schedule_cron, next_run_at, \
-         batch_size, parallelism, logging_enabled, enabled) \
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) RETURNING *",
+         batch_size, parallelism, logging_enabled, logging_connection_id, logging_database, logging_schema, enabled) \
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23) RETURNING *",
     )
     .bind(Uuid::new_v4())
     .bind(ws.id)
@@ -631,6 +650,9 @@ async fn create_sync(
     .bind(input.batch_size)
     .bind(input.parallelism)
     .bind(input.logging_enabled)
+    .bind(input.logging_connection_id)
+    .bind(input.logging_database.as_deref().map(str::trim))
+    .bind(input.logging_schema.as_deref().map(str::trim))
     .bind(input.enabled)
     .fetch_one(&state.pool)
     .await;
@@ -694,7 +716,8 @@ async fn update_sync(
         "UPDATE syncs SET name=$3, source_connection_id=$4, destination_connection_id=$5, raw_table=$6, model_table=$7, \
          destination_object=$8, key_column=$9, key_field=$10, mappings=$11, sync_mode=$12, delete_behavior=$13, \
          initial_sync_mode=$14, schedule_cron=$15, next_run_at=$16, batch_size=$17, parallelism=$18, logging_enabled=$19, \
-         enabled=$20, updated_at=now() WHERE workspace_id=$1 AND id=$2 RETURNING *",
+         logging_connection_id=$20, logging_database=$21, logging_schema=$22, enabled=$23, updated_at=now() \
+         WHERE workspace_id=$1 AND id=$2 RETURNING *",
     )
     .bind(ws.id)
     .bind(id)
@@ -715,6 +738,9 @@ async fn update_sync(
     .bind(input.batch_size)
     .bind(input.parallelism)
     .bind(input.logging_enabled)
+    .bind(input.logging_connection_id)
+    .bind(input.logging_database.as_deref().map(str::trim))
+    .bind(input.logging_schema.as_deref().map(str::trim))
     .bind(input.enabled)
     .fetch_optional(&mut *tx)
     .await;

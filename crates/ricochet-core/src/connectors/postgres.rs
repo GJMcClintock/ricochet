@@ -182,9 +182,9 @@ fn is_forbidden_host(host: &str) -> bool {
 
 #[derive(Clone)]
 pub struct PostgresSource {
-    pool: PgPool,
-    database: String,
-    schema: String,
+    pub(crate) pool: PgPool,
+    pub(crate) database: String,
+    pub(crate) schema: String,
 }
 
 impl PostgresSource {
@@ -216,6 +216,19 @@ impl PostgresSource {
 
     fn table_parts(&self, table: &str) -> Result<(String, String), ConnectorError> {
         table_parts(&self.database, &self.schema, table)
+    }
+
+    pub async fn query_json(&self, sql: &str) -> Result<Vec<Map<String, Value>>, ConnectorError> {
+        let trimmed = sql.trim().trim_end_matches(';');
+        let wrapped =
+            format!("SELECT COALESCE(json_agg(to_jsonb(t)), '[]'::json)::text FROM ({trimmed}) t");
+        let payload: String = sqlx::query_scalar(&wrapped)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|e| pg_error("query", e))?;
+        serde_json::from_str(&payload).map_err(|e| {
+            ConnectorError::new(format!("PostgreSQL returned invalid JSON row data: {e}"))
+        })
     }
 
     /// Create and populate the three Postgres audit tables. Called after every logged run; DDL is

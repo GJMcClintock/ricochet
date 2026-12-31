@@ -224,7 +224,7 @@
   }
 
   function kindPill(kind) {
-    const labels = { snowflake: "Snowflake", postgres: "Postgres", salesforce: "Salesforce", demo: "Demo", slack: "Slack", teams: "Microsoft Teams", email: "Email" };
+    const labels = { snowflake: "Snowflake", postgres: "Postgres", bigquery: "BigQuery", databricks: "Databricks", redshift: "Redshift", clickhouse: "ClickHouse", duckdb: "DuckDB", salesforce: "Salesforce", demo: "Demo", slack: "Slack", teams: "Microsoft Teams", email: "Email" };
     return `<span class="pill kind-${esc(kind)}">${esc(labels[kind] || kind)}</span>`;
   }
 
@@ -874,6 +874,12 @@
     const src = connection(s.source_connection_id);
     const dst = connection(s.destination_connection_id);
     const schedule = s.schedule_cron ? `<span class="mono">${esc(s.schedule_cron)}</span>` : "Manual / API only";
+    const logTarget = s.logging_connection_id ? connection(s.logging_connection_id) : null;
+    const logLine = s.logging_enabled
+      ? (s.logging_connection_id
+          ? `${esc(logTarget?.name || "configured connection")}${s.logging_database ? ` · ${esc(s.logging_database)}` : ""}${s.logging_schema ? `.${esc(s.logging_schema)}` : ""}`
+          : "Source connection")
+      : "Disabled";
     const next = s.schedule_cron && s.enabled ? (s.next_run_at ? fmtDate(s.next_run_at) : "—") : "—";
     const latestLine = latest ? `${statusPill(latest.status)} ${inlineCounts(latest)}` : `<span class="muted">Never run</span>`;
     return `<article class="card sync-card ${s.enabled ? "active" : ""}">
@@ -891,6 +897,7 @@
         <div><div class="k">Schedule (UTC)</div><div class="v">${schedule}</div></div>
         <div><div class="k">Next run</div><div class="v">${esc(next)}</div></div>
         <div><div class="k">Batch / workers</div><div class="v num">${fmtNumber(s.batch_size)} rows × ${fmtNumber(s.parallelism)}</div></div>
+        <div><div class="k">Audit log target</div><div class="v">${logLine}</div></div>
         <div><div class="k">Last run</div><div class="v" style="margin-top:3px">${latestLine}</div></div>
       </div>
       <div class="sync-card-foot">
@@ -906,7 +913,7 @@
   function viewSyncs() {
     const body = state.syncs.length
       ? `<div class="sync-grid">${state.syncs.map(syncCard).join("")}</div>`
-      : `<div class="card"><div class="empty-state"><div class="es-mark" aria-hidden="true">→</div><h3>No syncs configured yet</h3><p>Connect Snowflake or Postgres and Salesforce, point at a modeled table, and preview the exact destination diff before writing a single record.</p><div class="row" style="justify-content:center"><a class="btn btn-primary" href="#/syncs/new">New sync</a>${state.demo ? "" : `<button class="btn" id="syncs-demo" type="button">Set up demo lab</button>`}</div></div></div>`;
+      : `<div class="card"><div class="empty-state"><div class="es-mark" aria-hidden="true">→</div><h3>No syncs configured yet</h3><p>Connect a warehouse and Salesforce, point at a modeled table, and preview the exact destination diff before writing a single record.</p><div class="row" style="justify-content:center"><a class="btn btn-primary" href="#/syncs/new">New sync</a>${state.demo ? "" : `<button class="btn" id="syncs-demo" type="button">Set up demo lab</button>`}</div></div></div>`;
     mount(
       `${pageHead("Routes", "Syncs", "Each sync maps a raw table through a modeled table into one destination object, then tracks what has already landed.", `<a class="btn" href="#/demo">Demo lab</a><a class="btn btn-primary" href="#/syncs/new">New sync <span class="arrow" aria-hidden="true">→</span></a>`)}${body}`,
       "/syncs"
@@ -1158,7 +1165,7 @@
   // ---------- connections ----------
 
   function connectionCard(c) {
-    const usage = state.syncs.filter((s) => s.source_connection_id === c.id || s.destination_connection_id === c.id).length;
+    const usage = state.syncs.filter((s) => s.source_connection_id === c.id || s.destination_connection_id === c.id || s.logging_connection_id === c.id).length;
     return `<article class="card conn-card">
       <div class="conn-top">${kindPill(c.kind)}<button class="btn btn-sm btn-ghost" type="button" data-delete-connection="${esc(c.id)}" data-conn-name="${attr(c.name)}">Remove</button></div>
       <div><h3>${esc(c.name)}</h3><div class="conn-detail" style="margin-top:4px">${esc(c.detail || "—")}</div></div>
@@ -1591,14 +1598,16 @@
     return { raw_column: "", model_column: "", destination_field: "" };
   }
 
+  const WAREHOUSE_KINDS = ["snowflake", "postgres", "bigquery", "databricks", "redshift", "clickhouse", "duckdb"];
+
   function usableAsSource(c) {
-    return c.kind === "snowflake" || c.kind === "postgres" || (c.kind === "demo" && c.demo_role !== "destination");
+    return WAREHOUSE_KINDS.includes(c.kind) || (c.kind === "demo" && c.demo_role !== "destination");
   }
   function usableAsDestination(c) {
     return c.kind === "salesforce" || (c.kind === "demo" && c.demo_role !== "source");
   }
   function defaultSourceId() {
-    const c = state.connections.find((x) => x.kind === "snowflake") || state.connections.find((x) => x.kind === "postgres") || state.connections.find(usableAsSource);
+    const c = state.connections.find((x) => WAREHOUSE_KINDS.includes(x.kind)) || state.connections.find(usableAsSource);
     return c?.id || "";
   }
   function defaultDestId() {
@@ -1626,6 +1635,9 @@
         batch_size: 200,
         parallelism: 4,
         logging_enabled: true,
+        logging_connection_id: "",
+        logging_database: "",
+        logging_schema: "",
         enabled: true,
       };
     }
@@ -1647,6 +1659,9 @@
       batch_size: s.batch_size,
       parallelism: s.parallelism,
       logging_enabled: s.logging_enabled,
+      logging_connection_id: s.logging_connection_id || "",
+      logging_database: s.logging_database || "",
+      logging_schema: s.logging_schema || "",
       enabled: s.enabled,
     };
   }
@@ -1673,6 +1688,9 @@
     f.batch_size = $("f-batch-size")?.value ?? f.batch_size;
     f.parallelism = $("f-parallelism")?.value ?? f.parallelism;
     f.logging_enabled = $("f-logging")?.checked ?? f.logging_enabled;
+    f.logging_connection_id = $("f-logging-connection")?.value ?? f.logging_connection_id;
+    f.logging_database = $("f-logging-db")?.value ?? f.logging_database;
+    f.logging_schema = $("f-logging-schema")?.value ?? f.logging_schema;
     f.enabled = $("f-enabled")?.checked ?? f.enabled;
     const rows = Array.from(app.querySelectorAll(".mapping-row"));
     if (rows.length) {
@@ -1751,6 +1769,10 @@
       .filter(usableAsDestination)
       .map((c) => `<option value="${esc(c.id)}" ${f.destination_connection_id === c.id ? "selected" : ""}>${esc(c.name)} · ${esc(c.kind)}</option>`)
       .join("");
+    const loggingOptions = state.connections
+      .filter((c) => WAREHOUSE_KINDS.includes(c.kind))
+      .map((c) => `<option value="${esc(c.id)}" ${f.logging_connection_id === c.id ? "selected" : ""}>${esc(c.name)} · ${esc(c.kind)}</option>`)
+      .join("");
     const noConnections = !sourceOptions || !destOptions;
     const schema = state.schema || { raw: [], model: [], dest: [] };
     const hasSchema = schema.raw.length || schema.model.length || schema.dest.length;
@@ -1765,7 +1787,7 @@
             <div class="card-body">
               <div class="form-grid">
                 <label class="field span-all"><span class="label">Sync name</span><input class="input" id="f-name" value="${attr(f.name)}" placeholder="Accounts → Salesforce" autocomplete="off" required></label>
-                <label class="field"><span class="label">Source connection <span class="opt">Snowflake / Postgres / demo</span></span><select class="input" id="f-source" required>${sourceOptions || `<option value="">No source connections</option>`}</select></label>
+                <label class="field"><span class="label">Source connection <span class="opt">Warehouse / demo</span></span><select class="input" id="f-source" required>${sourceOptions || `<option value="">No source connections</option>`}</select></label>
                 <label class="field"><span class="label">Destination connection <span class="opt">Salesforce / demo</span></span><select class="input" id="f-dest" required>${destOptions || `<option value="">No destination connections</option>`}</select></label>
                 <label class="field"><span class="label">Raw table <span class="opt">lineage origin</span></span><input class="input mono" id="f-raw-table" value="${attr(f.raw_table)}" placeholder="RAW.ACCOUNTS" autocomplete="off" spellcheck="false" required></label>
                 <label class="field"><span class="label">Model table <span class="opt">queried from warehouse</span></span><input class="input mono" id="f-model-table" value="${attr(f.model_table)}" placeholder="MART.ACCOUNTS" autocomplete="off" spellcheck="false" required></label>
@@ -1801,8 +1823,16 @@
               </div>
               <div id="mode-help">${modeHelpHtml()}</div>
               <div class="form-grid">
-                <label class="check"><input type="checkbox" id="f-logging" ${f.logging_enabled ? "checked" : ""}><span><strong>Write audit tables back to warehouse</strong><small>Mirror sync runs, record logs, and change history into RICOCHET_* tables in a Snowflake or Postgres source connection’s database/schema. Control-plane logs are always kept locally.</small></span></label>
+                <label class="check"><input type="checkbox" id="f-logging" ${f.logging_enabled ? "checked" : ""}><span><strong>Write audit tables back to warehouse</strong><small>Mirror sync runs, record logs, and change history into RICOCHET_* tables in the source warehouse or a dedicated logging connection and optional database/schema. Control-plane logs are always kept locally.</small></span></label>
                 <label class="check"><input type="checkbox" id="f-enabled" ${f.enabled ? "checked" : ""}><span><strong>Enable scheduled runs</strong><small>When off, the scheduler skips this sync; manual and API runs still work.</small></span></label>
+              </div>
+              <div class="form-grid">
+                <label class="field"><span class="label">Audit log target <span class="opt">defaults to source connection</span></span><select class="input" id="f-logging-connection">
+                  <option value="" ${!f.logging_connection_id ? "selected" : ""}>Source connection (default)</option>
+                  ${loggingOptions}
+                </select></label>
+                <label class="field"><span class="label">Logging database override <span class="opt">optional</span></span><input class="input mono" id="f-logging-db" value="${attr(f.logging_database)}" placeholder="ANALYTICS" autocomplete="off" spellcheck="false"></label>
+                <label class="field"><span class="label">Logging schema override <span class="opt">optional</span></span><input class="input mono" id="f-logging-schema" value="${attr(f.logging_schema)}" placeholder="AUDIT" autocomplete="off" spellcheck="false"></label>
               </div>
               <p class="help">Schedule expressions use standard 5-field cron in UTC, e.g. <span class="code-inline">*/15 * * * *</span> (every 15 minutes) or <span class="code-inline">0 6 * * 1-5</span> (weekdays at 06:00). Leave blank for manual or API-triggered runs only.</p>
             </div>
@@ -1884,11 +1914,15 @@
         batch_size: Number(f.batch_size),
         parallelism: Number(f.parallelism),
         logging_enabled: !!f.logging_enabled,
+        logging_connection_id: f.logging_connection_id || null,
+        logging_database: String(f.logging_database || "").trim() || null,
+        logging_schema: String(f.logging_schema || "").trim() || null,
         enabled: !!f.enabled,
       };
       if (!payload.name) return formError("Give the sync a name.");
       if (!payload.source_connection_id || !payload.destination_connection_id) return formError("Choose a source and a destination connection.");
       if (!payload.raw_table || !payload.model_table || !payload.destination_object) return formError("Raw table, model table, and destination object are required.");
+      if ((payload.logging_database || payload.logging_schema) && !payload.logging_connection_id) return formError("Choose an audit log target connection before setting database or schema overrides.");
       if (!payload.key_column || !payload.key_field) return formError("Key column and destination key field are required.");
       if (!Number.isInteger(payload.batch_size) || payload.batch_size < 1 || payload.batch_size > 10000) return formError("Batch size must be a whole number between 1 and 10,000.");
       if (!Number.isInteger(payload.parallelism) || payload.parallelism < 1 || payload.parallelism > 32) return formError("Parallel workers must be a whole number between 1 and 32.");

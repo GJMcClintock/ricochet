@@ -353,6 +353,21 @@ impl SnowflakeSource {
         })
     }
 
+    pub async fn query_json(&self, sql: &str) -> Result<Vec<Map<String, Value>>, ConnectorError> {
+        let result = self.execute(sql, Vec::new()).await?;
+        Ok(result
+            .rows
+            .into_iter()
+            .map(|row| {
+                let mut map = Map::new();
+                for (i, column) in result.columns.iter().enumerate() {
+                    map.insert(column.clone(), row.get(i).cloned().unwrap_or(Value::Null));
+                }
+                map
+            })
+            .collect())
+    }
+
     /// Create and populate the three Snowflake audit tables. Called after every logged run; DDL is
     /// idempotent. Failures are returned to the engine as a non-fatal logging warning.
     pub async fn write_audit(

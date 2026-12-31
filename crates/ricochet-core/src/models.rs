@@ -12,6 +12,17 @@ pub const MAX_PARALLELISM: i32 = 32;
 pub enum ConnectionKind {
     Snowflake,
     Postgres,
+    #[serde(rename = "bigquery")]
+    #[sqlx(rename = "bigquery")]
+    BigQuery,
+    Databricks,
+    Redshift,
+    #[serde(rename = "clickhouse")]
+    #[sqlx(rename = "clickhouse")]
+    ClickHouse,
+    #[serde(rename = "duckdb")]
+    #[sqlx(rename = "duckdb")]
+    DuckDb,
     Salesforce,
     Demo,
 }
@@ -21,9 +32,28 @@ impl ConnectionKind {
         match self {
             Self::Snowflake => "snowflake",
             Self::Postgres => "postgres",
+            Self::BigQuery => "bigquery",
+            Self::Databricks => "databricks",
+            Self::Redshift => "redshift",
+            Self::ClickHouse => "clickhouse",
+            Self::DuckDb => "duckdb",
             Self::Salesforce => "salesforce",
             Self::Demo => "demo",
         }
+    }
+
+    /// Warehouse kinds can be sync sources and audit/log targets. Destinations stay CRM-only.
+    pub fn is_warehouse(self) -> bool {
+        matches!(
+            self,
+            Self::Snowflake
+                | Self::Postgres
+                | Self::BigQuery
+                | Self::Databricks
+                | Self::Redshift
+                | Self::ClickHouse
+                | Self::DuckDb
+        )
     }
 }
 
@@ -151,6 +181,12 @@ pub struct SyncInput {
     pub parallelism: i32,
     #[serde(default = "default_true")]
     pub logging_enabled: bool,
+    #[serde(default)]
+    pub logging_connection_id: Option<Uuid>,
+    #[serde(default)]
+    pub logging_database: Option<String>,
+    #[serde(default)]
+    pub logging_schema: Option<String>,
     #[serde(default = "default_true")]
     pub enabled: bool,
 }
@@ -192,6 +228,9 @@ pub struct Sync {
     pub batch_size: i32,
     pub parallelism: i32,
     pub logging_enabled: bool,
+    pub logging_connection_id: Option<Uuid>,
+    pub logging_database: Option<String>,
+    pub logging_schema: Option<String>,
     pub enabled: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -275,7 +314,18 @@ pub fn valid_identifier(value: &str) -> bool {
 /// Table names may be unqualified or schema/database-qualified. Each part must be a simple
 /// identifier so it can be safely double-quoted into SQL.
 pub fn valid_table_name(value: &str) -> bool {
-    !value.is_empty() && value.split('.').count() <= 3 && value.split('.').all(valid_identifier)
+    fn valid_part(part: &str) -> bool {
+        let mut chars = part.chars();
+        match chars.next() {
+            Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
+            _ => return false,
+        }
+        // Hyphens are allowed for cloud identifiers such as BigQuery project ids; every connector
+        // quotes validated table parts, and '-' cannot terminate SQL.
+        part.len() <= 255
+            && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '-'))
+    }
+    !value.is_empty() && value.split('.').count() <= 3 && value.split('.').all(valid_part)
 }
 
 pub fn normalize_schedule(input: Option<&str>) -> Result<Option<String>, String> {
@@ -297,11 +347,11 @@ pub fn validate_sync_input(
     if name.is_empty() || name.chars().count() > 120 {
         return Err("name must be 1-120 characters".into());
     }
-    if !matches!(
-        source_kind,
-        ConnectionKind::Snowflake | ConnectionKind::Postgres | ConnectionKind::Demo
-    ) {
-        return Err("source must be a Snowflake, Postgres, or demo connection".into());
+    if !(source_kind.is_warehouse() || source_kind == ConnectionKind::Demo) {
+        return Err(
+            "source must be a warehouse (Snowflake, Postgres, BigQuery, Databricks, Redshift, ClickHouse, DuckDB) or demo connection"
+                .into(),
+        );
     }
     if !matches!(dest_kind, ConnectionKind::Salesforce | ConnectionKind::Demo) {
         return Err("destination must be a Salesforce or demo connection".into());
@@ -380,12 +430,60 @@ pub fn validate_sync_input(
         ));
     }
     normalize_schedule(input.schedule_cron.as_deref())?;
+    if let Some(db) = input.logging_database.as_deref() {
+        if !valid_identifier(db.trim()) {
+            return Err(
+                "logging_database must be a simple identifier (letters, digits, _, $)".into(),
+            );
+        }
+    }
+    if let Some(schema) = input.logging_schema.as_deref() {
+        if !valid_identifier(schema.trim()) {
+            return Err(
+                "logging_schema must be a simple identifier (letters, digits, _, $)".into(),
+            );
+        }
+    }
+    if (input.logging_database.is_some() || input.logging_schema.is_some())
+        && input.logging_connection_id.is_none()
+    {
+        return Err(
+            "logging_connection_id is required when logging_database or logging_schema is set"
+                .into(),
+        );
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connection_kinds_use_canonical_strings() {
+        for (kind, text) in [
+            (ConnectionKind::Snowflake, "snowflake"),
+            (ConnectionKind::Postgres, "postgres"),
+            (ConnectionKind::BigQuery, "bigquery"),
+            (ConnectionKind::Databricks, "databricks"),
+            (ConnectionKind::Redshift, "redshift"),
+            (ConnectionKind::ClickHouse, "clickhouse"),
+            (ConnectionKind::DuckDb, "duckdb"),
+            (ConnectionKind::Salesforce, "salesforce"),
+            (ConnectionKind::Demo, "demo"),
+        ] {
+            assert_eq!(kind.as_str(), text);
+            assert_eq!(serde_json::to_string(&kind).unwrap(), format!("\"{text}\""));
+            assert_eq!(
+                serde_json::from_str::<ConnectionKind>(&format!("\"{text}\"")).unwrap(),
+                kind
+            );
+        }
+        assert!(ConnectionKind::BigQuery.is_warehouse());
+        assert!(ConnectionKind::DuckDb.is_warehouse());
+        assert!(!ConnectionKind::Salesforce.is_warehouse());
+        assert!(!ConnectionKind::Demo.is_warehouse());
+    }
 
     #[test]
     fn table_names_are_strict_but_qualified_ok() {
@@ -420,6 +518,9 @@ mod tests {
             batch_size: 200,
             parallelism: 4,
             logging_enabled: true,
+            logging_connection_id: None,
+            logging_database: None,
+            logging_schema: None,
             enabled: true,
         };
         assert!(
@@ -433,7 +534,7 @@ mod tests {
         assert_eq!(
             validate_sync_input(&input, ConnectionKind::Salesforce, ConnectionKind::Demo)
                 .unwrap_err(),
-            "source must be a Snowflake, Postgres, or demo connection"
+            "source must be a warehouse (Snowflake, Postgres, BigQuery, Databricks, Redshift, ClickHouse, DuckDB) or demo connection"
         );
     }
 }

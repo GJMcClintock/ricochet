@@ -29,6 +29,48 @@ connections:
   #     password: ${POSTGRES_PASSWORD}
   #     ssl_mode: prefer       # disable | prefer | require
 
+  # Additional warehouse examples (uncomment one; secrets via env vars):
+  # - name: bq_warehouse
+  #   kind: bigquery
+  #   config:
+  #     project_id: ${BIGQUERY_PROJECT_ID}
+  #     dataset: analytics
+  #     client_email: ${BIGQUERY_CLIENT_EMAIL}
+  #     private_key_pem: "${BIGQUERY_PRIVATE_KEY}"
+  # - name: databricks_warehouse
+  #   kind: databricks
+  #   config:
+  #     host: ${DATABRICKS_HOST}
+  #     warehouse_id: ${DATABRICKS_WAREHOUSE_ID}
+  #     catalog: main
+  #     schema: mart
+  #     auth:
+  #       token: ${DATABRICKS_TOKEN}        # or client_id + client_secret for OAuth M2M
+  # - name: redshift_warehouse
+  #   kind: redshift
+  #   config:
+  #     host: ${REDSHIFT_HOST}
+  #     port: 5439
+  #     database: analytics
+  #     schema: mart
+  #     user: ${REDSHIFT_USER}
+  #     password: ${REDSHIFT_PASSWORD}
+  #     ssl_mode: require
+  # - name: clickhouse_warehouse
+  #   kind: clickhouse
+  #   config:
+  #     host: ${CLICKHOUSE_HOST}
+  #     port: 8123
+  #     database: analytics
+  #     user: ${CLICKHOUSE_USER}
+  #     password: ${CLICKHOUSE_PASSWORD}
+  #     secure: true
+  # - name: duckdb_warehouse
+  #   kind: duckdb
+  #   config:
+  #     path: /data/warehouse.duckdb
+  #     schema: main
+
   - name: crm
     kind: salesforce
     config:
@@ -53,6 +95,10 @@ syncs:
     batch_size: 200
     parallelism: 4
     logging_enabled: true
+    # Optional dedicated audit/log warehouse (must be declared above or already exist):
+    # logging_connection: warehouse
+    # logging_database: ANALYTICS
+    # logging_schema: AUDIT
     enabled: true
     mappings:
       - raw_column: acct_name

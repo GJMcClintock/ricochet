@@ -351,3 +351,119 @@ async fn apply_creates_updates_and_skips_unchanged_resources() {
     server.abort();
     db.finish().await;
 }
+
+const CONFIG_LOGGING: &str = r#"
+version: 1
+connections:
+  - name: Config Source
+    kind: demo
+  - name: Config Destination
+    kind: demo
+  - name: Audit Warehouse
+    kind: postgres
+    config:
+      host: db.example.com
+      port: 5432
+      database: analytics
+      schema: public
+      user: loader
+      password: secret
+      ssl_mode: require
+syncs:
+  - name: Config Accounts
+    source: Config Source
+    destination: Config Destination
+    raw_table: raw.accounts
+    model_table: mart.accounts
+    destination_object: Account
+    key_column: account_key
+    key_field: External_Id__c
+    sync_mode: upsert
+    logging_enabled: true
+    logging_connection: Audit Warehouse
+    logging_database: analytics
+    logging_schema: audit
+    mappings:
+      - raw_column: acct_name
+        model_column: account_name
+        destination_field: Name
+"#;
+
+#[tokio::test]
+async fn apply_roundtrips_logging_target_fields() {
+    let db = TestDb::new().await;
+    let (workspace_id, token) = auth::create_workspace(&db.pool, "Apply Logging Test")
+        .await
+        .unwrap();
+    let cipher = Cipher::new([11u8; 32]);
+    let http = http_client();
+    let engine = Engine::new(db.pool.clone(), cipher.clone(), http.clone());
+    let state = AppState {
+        pool: db.pool.clone(),
+        engine,
+        cipher,
+        http: http.clone(),
+        public_url: None,
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, api::router(state)).await.unwrap();
+    });
+    let api_url = format!("http://{addr}");
+    let env = HashMap::new();
+
+    let created = apply_config(&http, &api_url, &token, CONFIG_LOGGING, &env, false)
+        .await
+        .unwrap();
+    assert_eq!(created.created_connections, 3);
+    assert_eq!(created.created_syncs, 1);
+    let connections: Vec<serde_json::Value> = http
+        .get(format!("{api_url}/api/connections"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let audit_id = connections
+        .iter()
+        .find(|c| c["name"] == "Audit Warehouse")
+        .unwrap()["id"]
+        .clone();
+    let syncs: Vec<serde_json::Value> = http
+        .get(format!("{api_url}/api/syncs"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(syncs.len(), 1);
+    assert_eq!(syncs[0]["logging_connection_id"], audit_id);
+    assert_eq!(syncs[0]["logging_database"], "analytics");
+    assert_eq!(syncs[0]["logging_schema"], "audit");
+    assert_eq!(syncs[0]["workspace_id"], workspace_id.to_string());
+
+    // Second apply is unchanged, including logging target fields.
+    let again = apply_config(&http, &api_url, &token, CONFIG_LOGGING, &env, false)
+        .await
+        .unwrap();
+    assert_eq!(again.created_connections, 0);
+    assert_eq!(again.unchanged_connections, 3);
+    assert_eq!(again.created_syncs, 0);
+    assert_eq!(again.updated_syncs, 0);
+    assert_eq!(again.unchanged_syncs, 1);
+
+    // Changing the logging schema updates the sync.
+    let changed = CONFIG_LOGGING.replace("logging_schema: audit", "logging_schema: audit_v2");
+    let updated = apply_config(&http, &api_url, &token, &changed, &env, false)
+        .await
+        .unwrap();
+    assert_eq!(updated.updated_syncs, 1);
+
+    server.abort();
+    db.finish().await;
+}
