@@ -145,6 +145,18 @@ impl ConfigFile {
         let mut raw: serde_yaml::Value = serde_yaml::from_str(text)
             .map_err(|e| ApplyError::Config(format!("invalid YAML: {e}")))?;
         interpolate_yaml(&mut raw, env)?;
+        Self::from_yaml_value(raw)
+    }
+
+    /// Parse YAML without expanding `${VAR}` references. Used by hosted Git pickup where secrets
+    /// are injected later from workspace secret stores rather than the API process environment.
+    pub fn parse_raw(text: &str) -> Result<Self, ApplyError> {
+        let raw: serde_yaml::Value = serde_yaml::from_str(text)
+            .map_err(|e| ApplyError::Config(format!("invalid YAML: {e}")))?;
+        Self::from_yaml_value(raw)
+    }
+
+    fn from_yaml_value(raw: serde_yaml::Value) -> Result<Self, ApplyError> {
         let file: ConfigFile = serde_yaml::from_value(raw)
             .map_err(|e| ApplyError::Config(format!("invalid ricochet.yml: {e}")))?;
         if file.version != 1 {
