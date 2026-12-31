@@ -155,7 +155,7 @@ DuckDB config (`source` only):
 }
 ```
 
-`path` must be a persistent file path (control-free, `:memory:` rejected); `schema` defaults to `main`. This connector reads and writes local files and is intended for single-tenant/self-hosted installs where the operator controls filesystem access. Audit tables use `TIMESTAMPTZ`/`VARCHAR`.
+`path` must be a persistent file path (control-free, `:memory:` rejected); `schema` defaults to `main`. This connector reads and writes local files and is intended for single-tenant/self-hosted installs where the operator controls filesystem access; it is enabled by the default `duckdb` Cargo feature, and builds with `default-features = false` reject DuckDB connections, queries, and audit writeback with `DuckDB connector is not enabled in this build`. Audit tables use `TIMESTAMPTZ`/`VARCHAR`.
 
 Salesforce config (`destination` only):
 

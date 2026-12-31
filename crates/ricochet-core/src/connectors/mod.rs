@@ -2,6 +2,7 @@ pub mod bigquery;
 pub mod clickhouse;
 pub mod databricks;
 pub mod demo;
+#[cfg(feature = "duckdb")]
 pub mod duckdb;
 pub mod postgres;
 pub mod redshift;
@@ -172,6 +173,9 @@ pub struct AuditRecord {
 
 /// Loopback connector URLs exist only for the mock-server tests. They are disabled by default so
 /// a hosted workspace cannot point Snowflake/Salesforce clients at same-host admin services.
+/// Message returned by DuckDB entry points when the optional `duckdb` feature is disabled.
+pub const DUCKDB_DISABLED: &str = "DuckDB connector is not enabled in this build";
+
 pub fn loopback_connectors_allowed() -> bool {
     std::env::var("RICOCHET_ALLOW_LOOPBACK_CONNECTORS")
         .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
@@ -374,10 +378,13 @@ pub async fn build_source(
                 http.clone(),
             )?))
         }
+        #[cfg(feature = "duckdb")]
         ConnectionKind::DuckDb => {
             let cfg: duckdb::DuckDbConfig = decrypt_config(cipher, connection)?;
             Ok(Arc::new(duckdb::DuckDbSource::new(cfg)?))
         }
+        #[cfg(not(feature = "duckdb"))]
+        ConnectionKind::DuckDb => Err(ConnectorError::new(DUCKDB_DISABLED)),
         ConnectionKind::Demo => Ok(Arc::new(demo::DemoSource::new(
             pool.clone(),
             connection.workspace_id,
@@ -468,10 +475,16 @@ pub fn validate_connection_config(kind: ConnectionKind, config: &Value) -> Resul
                 .map_err(|e| format!("invalid ClickHouse config: {e}"))?;
             cfg.validate()
         }
+        #[cfg(feature = "duckdb")]
         ConnectionKind::DuckDb => {
             let cfg: duckdb::DuckDbConfig = serde_json::from_value(config.clone())
                 .map_err(|e| format!("invalid DuckDB config: {e}"))?;
             cfg.validate()
+        }
+        #[cfg(not(feature = "duckdb"))]
+        ConnectionKind::DuckDb => {
+            let _ = config;
+            Err(DUCKDB_DISABLED.to_string())
         }
         ConnectionKind::Salesforce => {
             let cfg: salesforce::SalesforceConfig = serde_json::from_value(config.clone())
@@ -523,10 +536,16 @@ pub fn connection_detail(kind: ConnectionKind, config: &Value) -> String {
             cfg.map(|c| format!("{} · {}:{}", c.database, c.host, c.port))
                 .unwrap_or_default()
         }
+        #[cfg(feature = "duckdb")]
         ConnectionKind::DuckDb => {
             let cfg: Option<duckdb::DuckDbConfig> = serde_json::from_value(config.clone()).ok();
             cfg.map(|c| format!("{} · schema {}", c.path, c.effective_schema()))
                 .unwrap_or_default()
+        }
+        #[cfg(not(feature = "duckdb"))]
+        ConnectionKind::DuckDb => {
+            let _ = config;
+            DUCKDB_DISABLED.to_string()
         }
         ConnectionKind::Salesforce => {
             let cfg: Option<salesforce::SalesforceConfig> =
@@ -583,10 +602,13 @@ pub async fn query_warehouse_json(
                 .query_json(sql)
                 .await
         }
+        #[cfg(feature = "duckdb")]
         ConnectionKind::DuckDb => {
             let cfg: duckdb::DuckDbConfig = decrypt_config(cipher, connection)?;
             duckdb::DuckDbSource::new(cfg)?.query_json(sql).await
         }
+        #[cfg(not(feature = "duckdb"))]
+        ConnectionKind::DuckDb => Err(ConnectorError::new(DUCKDB_DISABLED)),
         ConnectionKind::Demo | ConnectionKind::Salesforce => Err(ConnectorError::new(format!(
             "a {} connection cannot run warehouse SQL queries",
             kind_label(connection.kind)
@@ -614,4 +636,50 @@ pub fn field_columns(actions: &[WriteAction]) -> Vec<String> {
         }
     }
     set.into_keys().collect()
+}
+
+#[cfg(all(test, not(feature = "duckdb")))]
+mod duckdb_disabled_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn validation_and_detail_report_disabled_feature() {
+        assert_eq!(
+            validate_connection_config(ConnectionKind::DuckDb, &json!({})),
+            Err(DUCKDB_DISABLED.to_string())
+        );
+        assert_eq!(
+            connection_detail(ConnectionKind::DuckDb, &json!({})),
+            DUCKDB_DISABLED
+        );
+    }
+
+    #[tokio::test]
+    async fn source_and_query_report_disabled_feature() {
+        let cipher = Cipher::new([3u8; 32]);
+        let workspace_id = Uuid::new_v4();
+        let config = cipher
+            .encrypt(&workspace_id, br#"{"path":"/tmp/test.duckdb"}"#)
+            .unwrap();
+        let connection = ConnectionRow {
+            id: Uuid::new_v4(),
+            workspace_id,
+            kind: ConnectionKind::DuckDb,
+            name: "DuckDB".into(),
+            config,
+            created_at: chrono::Utc::now(),
+        };
+        let pool = sqlx::PgPool::connect_lazy("postgres://localhost/postgres").unwrap();
+        let http = reqwest::Client::new();
+        let err = build_source(&connection, &cipher, &pool, &http)
+            .await
+            .err()
+            .expect("DuckDB source must be disabled");
+        assert_eq!(err.0, DUCKDB_DISABLED);
+        let err = query_warehouse_json(&connection, &cipher, &http, "SELECT 1")
+            .await
+            .unwrap_err();
+        assert_eq!(err.0, DUCKDB_DISABLED);
+    }
 }

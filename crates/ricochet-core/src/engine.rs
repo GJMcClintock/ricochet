@@ -1,9 +1,11 @@
 use crate::config::Cipher;
+#[cfg(feature = "duckdb")]
+use crate::connectors::duckdb::DuckDbSource;
 use crate::connectors::{
     self, bigquery::BigQuerySource, clickhouse::ClickHouseSource, databricks::DatabricksSource,
-    duckdb::DuckDbSource, postgres::PostgresConfig, postgres::PostgresSource,
-    redshift::RedshiftSource, snowflake::SnowflakeConfig, snowflake::SnowflakeSource, AuditRecord,
-    AuditRun, ConnectorError, Destination, RecordOutcome, WriteAction, WriteActionKind,
+    postgres::PostgresConfig, postgres::PostgresSource, redshift::RedshiftSource,
+    snowflake::SnowflakeConfig, snowflake::SnowflakeSource, AuditRecord, AuditRun, ConnectorError,
+    Destination, RecordOutcome, WriteAction, WriteActionKind,
 };
 use crate::models::*;
 use chrono::{DateTime, Utc};
@@ -688,6 +690,7 @@ impl Engine {
                         .write_audit(audit, &records)
                         .await
                 }
+                #[cfg(feature = "duckdb")]
                 ConnectionKind::DuckDb => {
                     let mut cfg: crate::connectors::duckdb::DuckDbConfig =
                         connectors::decrypt_config(&self.cipher, &target_conn)?;
@@ -701,6 +704,8 @@ impl Engine {
                     }
                     DuckDbSource::new(cfg)?.write_audit(audit, &records).await
                 }
+                #[cfg(not(feature = "duckdb"))]
+                ConnectionKind::DuckDb => Err(ConnectorError::new(connectors::DUCKDB_DISABLED)),
                 _ => Ok(()),
             }
         }
