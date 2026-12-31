@@ -5,10 +5,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sqlx::postgres::{PgConnectOptions, PgSslMode};
 use sqlx::{PgPool, Postgres, QueryBuilder};
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct PostgresConfig {
     pub host: String,
     #[serde(default = "default_port")]
@@ -20,6 +20,20 @@ pub struct PostgresConfig {
     /// disable | prefer (default) | require. Use require (or a TLS-enforcing proxy) for hosted Postgres.
     #[serde(default = "default_ssl_mode")]
     pub ssl_mode: String,
+}
+
+impl std::fmt::Debug for PostgresConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PostgresConfig")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("database", &self.database)
+            .field("schema", &self.schema)
+            .field("user", &self.user)
+            .field("password", &"<redacted>")
+            .field("ssl_mode", &self.ssl_mode)
+            .finish()
+    }
 }
 
 fn default_port() -> u16 {
@@ -52,7 +66,13 @@ impl PostgresConfig {
         let host = self.host.trim();
         if !valid_host(host) {
             return Err(
-                "Postgres config: host must be a hostname or IPv4 address without scheme, path, port, or userinfo"
+                "Postgres config: host must be a hostname or IP address without scheme, path, port, or userinfo"
+                    .into(),
+            );
+        }
+        if is_forbidden_host(host) {
+            return Err(
+                "Postgres config: host must not be an unspecified, link-local, or metadata address"
                     .into(),
             );
         }
@@ -88,14 +108,24 @@ fn valid_host(host: &str) -> bool {
         return false;
     }
     if host.chars().any(|c| {
-        c.is_whitespace() || matches!(c, '/' | '\\' | '@' | ':' | '?' | '#' | '[' | ']' | '%')
+        c.is_control()
+            || c.is_whitespace()
+            || matches!(c, '/' | '\\' | '@' | '?' | '#' | '[' | ']' | '%')
     }) {
         return false;
     }
-    if host.parse::<Ipv4Addr>().is_ok() {
+    if host.parse::<Ipv4Addr>().is_ok() || host.parse::<Ipv6Addr>().is_ok() {
         return true;
     }
+    if host.contains(':') {
+        return false;
+    }
     let labels: Vec<&str> = host.split('.').collect();
+    // Reject abbreviated/numeric/hex/octal IPv4 forms (e.g. 127.1, 0177.0.0.1, 0x7f000001, 2130706433)
+    // that libc resolvers would otherwise interpret as an address.
+    if labels.iter().all(|label| is_numeric_label(label)) {
+        return false;
+    }
     labels.iter().all(|label| {
         !label.is_empty()
             && label.len() <= 63
@@ -113,9 +143,41 @@ fn valid_host(host: &str) -> bool {
     })
 }
 
+fn is_numeric_label(label: &str) -> bool {
+    !label.is_empty()
+        && (label.bytes().all(|b| b.is_ascii_digit())
+            || label
+                .strip_prefix("0x")
+                .or_else(|| label.strip_prefix("0X"))
+                .is_some_and(|hex| !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit())))
+}
+
 fn is_loopback_host(host: &str) -> bool {
-    host.eq_ignore_ascii_case("localhost")
-        || host.parse::<Ipv4Addr>().is_ok_and(|ip| ip.is_loopback())
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    if let Ok(ip) = host.parse::<Ipv4Addr>() {
+        return ip.is_loopback();
+    }
+    host.parse::<Ipv6Addr>()
+        .is_ok_and(|ip| ip.is_loopback() || ip.to_ipv4_mapped().is_some_and(|ip| ip.is_loopback()))
+}
+
+fn is_forbidden_host(host: &str) -> bool {
+    if host.eq_ignore_ascii_case("metadata.google.internal") {
+        return true;
+    }
+    if let Ok(ip) = host.parse::<Ipv4Addr>() {
+        // Private VPC ranges (10/8, 172.16/12, 192.168/16) stay allowed: customer databases live there.
+        return ip.is_unspecified() || ip.is_link_local();
+    }
+    host.parse::<Ipv6Addr>().is_ok_and(|ip| {
+        ip.is_unspecified()
+            || (ip.segments()[0] & 0xffc0) == 0xfe80
+            || ip
+                .to_ipv4_mapped()
+                .is_some_and(|ip| ip.is_unspecified() || ip.is_link_local())
+    })
 }
 
 #[derive(Clone)]
@@ -163,19 +225,20 @@ impl PostgresSource {
         run: &AuditRun,
         records: &[AuditRecord],
     ) -> Result<(), ConnectorError> {
+        let schema = quote_identifier(&self.schema);
         for ddl in AUDIT_DDL {
-            sqlx::query(ddl)
+            sqlx::query(&ddl.replace("{schema}", &schema))
                 .execute(&self.pool)
                 .await
                 .map_err(|e| pg_error("audit DDL", e))?;
         }
 
         let finished = run.finished_at.unwrap_or(run.started_at);
-        sqlx::query(
-            "INSERT INTO RICOCHET_SYNC_RUNS (RUN_ID, WORKSPACE_ID, SYNC_ID, SYNC_NAME, STARTED_AT, FINISHED_AT, STATUS, \
+        sqlx::query(&format!(
+            "INSERT INTO {schema}.RICOCHET_SYNC_RUNS (RUN_ID, WORKSPACE_ID, SYNC_ID, SYNC_NAME, STARTED_AT, FINISHED_AT, STATUS, \
              ROWS_READ, ROWS_INSERTED, ROWS_UPDATED, ROWS_DELETED, ROWS_CLEARED, ROWS_SKIPPED, ROWS_FAILED, ERROR) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
-        )
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)"
+        ))
         .bind(run.run_id.to_string())
         .bind(run.workspace_id.to_string())
         .bind(run.sync_id.to_string())
@@ -196,10 +259,10 @@ impl PostgresSource {
         .map_err(|e| pg_error("audit run insert", e))?;
 
         for chunk in records.chunks(100) {
-            let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(
-                "INSERT INTO RICOCHET_RECORD_LOGS (RUN_ID, SYNC_ID, RECORD_KEY, ACTION, DESTINATION_OBJECT, \
-                 DESTINATION_RECORD_ID, CHANGED_FIELDS, FIELDS, MAPPING, ROW_HASH, ERROR, OCCURRED_AT) ",
-            );
+            let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(format!(
+                "INSERT INTO {schema}.RICOCHET_RECORD_LOGS (RUN_ID, SYNC_ID, RECORD_KEY, ACTION, DESTINATION_OBJECT, \
+                 DESTINATION_RECORD_ID, CHANGED_FIELDS, FIELDS, MAPPING, ROW_HASH, ERROR, OCCURRED_AT) "
+            ));
             qb.push_values(chunk, |mut b, record| {
                 b.push_bind(record.run_id.to_string())
                     .push_bind(record.sync_id.to_string())
@@ -222,10 +285,10 @@ impl PostgresSource {
             let successful: Vec<&AuditRecord> =
                 chunk.iter().filter(|r| r.error.is_none()).collect();
             if !successful.is_empty() {
-                let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(
-                    "INSERT INTO RICOCHET_RECORD_HISTORY (SYNC_ID, RECORD_KEY, DESTINATION_OBJECT, CAPTURED_AT, \
-                     RUN_ID, ACTION, FIELDS, CHANGED_FIELDS, MAPPING, ROW_HASH) ",
-                );
+                let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(format!(
+                    "INSERT INTO {schema}.RICOCHET_RECORD_HISTORY (SYNC_ID, RECORD_KEY, DESTINATION_OBJECT, CAPTURED_AT, \
+                     RUN_ID, ACTION, FIELDS, CHANGED_FIELDS, MAPPING, ROW_HASH) "
+                ));
                 qb.push_values(successful, |mut b, record| {
                     b.push_bind(record.sync_id.to_string())
                         .push_bind(&record.record_key)
@@ -249,19 +312,23 @@ impl PostgresSource {
 }
 
 const AUDIT_DDL: [&str; 3] = [
-    "CREATE TABLE IF NOT EXISTS RICOCHET_SYNC_RUNS (\
+    "CREATE TABLE IF NOT EXISTS {schema}.RICOCHET_SYNC_RUNS (\
         RUN_ID TEXT NOT NULL, WORKSPACE_ID TEXT, SYNC_ID TEXT, SYNC_NAME TEXT, \
         STARTED_AT TIMESTAMPTZ, FINISHED_AT TIMESTAMPTZ, STATUS TEXT, \
         ROWS_READ BIGINT, ROWS_INSERTED BIGINT, ROWS_UPDATED BIGINT, ROWS_DELETED BIGINT, \
         ROWS_CLEARED BIGINT, ROWS_SKIPPED BIGINT, ROWS_FAILED BIGINT, ERROR TEXT)",
-    "CREATE TABLE IF NOT EXISTS RICOCHET_RECORD_LOGS (\
+    "CREATE TABLE IF NOT EXISTS {schema}.RICOCHET_RECORD_LOGS (\
         RUN_ID TEXT, SYNC_ID TEXT, RECORD_KEY TEXT, ACTION TEXT, DESTINATION_OBJECT TEXT, \
         DESTINATION_RECORD_ID TEXT, CHANGED_FIELDS JSONB, FIELDS JSONB, MAPPING JSONB, ROW_HASH TEXT, \
         ERROR TEXT, OCCURRED_AT TIMESTAMPTZ)",
-    "CREATE TABLE IF NOT EXISTS RICOCHET_RECORD_HISTORY (\
+    "CREATE TABLE IF NOT EXISTS {schema}.RICOCHET_RECORD_HISTORY (\
         SYNC_ID TEXT, RECORD_KEY TEXT, DESTINATION_OBJECT TEXT, CAPTURED_AT TIMESTAMPTZ, \
         RUN_ID TEXT, ACTION TEXT, FIELDS JSONB, CHANGED_FIELDS JSONB, MAPPING JSONB, ROW_HASH TEXT)",
 ];
+
+fn quote_identifier(ident: &str) -> String {
+    format!("\"{}\"", ident.replace('"', "\"\""))
+}
 
 fn pg_error(context: &str, err: sqlx::Error) -> ConnectorError {
     ConnectorError::new(format!("PostgreSQL {context} failed: {err}"))
@@ -417,6 +484,12 @@ mod tests {
         loopback.host = "127.0.0.1".into();
         assert!(loopback.validate_with(false).is_err());
         assert!(loopback.validate_with(true).is_ok());
+        loopback.host = "::1".into();
+        assert!(loopback.validate_with(false).is_err());
+        assert!(loopback.validate_with(true).is_ok());
+        loopback.host = "::ffff:127.0.0.1".into();
+        assert!(loopback.validate_with(false).is_err());
+        assert!(loopback.validate_with(true).is_ok());
 
         let mut cfg = base_config();
         cfg.password = String::new();
@@ -449,6 +522,19 @@ mod tests {
             "host#fragment",
             "-bad.example.com",
             "bad-.example.com",
+            "a..example.com",
+            "bad\x00.example.com",
+            "127.1",
+            "0177.0.0.1",
+            "0x7f000001",
+            "0x7f.0.0.1",
+            "2130706433",
+            "0.0.0.0",
+            "::",
+            "169.254.169.254",
+            "fe80::1",
+            "::ffff:169.254.169.254",
+            "metadata.google.internal",
         ] {
             cfg.host = bypass.into();
             assert!(
@@ -456,8 +542,23 @@ mod tests {
                 "unsafe host must be rejected: {bypass}"
             );
         }
-        cfg.host = "10.0.0.5".into();
-        assert!(cfg.validate_with(false).is_ok());
+        // Private VPC addresses remain allowed intentionally: customer databases live there.
+        for allowed in ["10.0.0.5", "172.16.0.5", "192.168.1.5", "db.example.com"] {
+            cfg.host = allowed.into();
+            assert!(
+                cfg.validate_with(false).is_ok(),
+                "expected valid host: {allowed}"
+            );
+        }
+    }
+
+    #[test]
+    fn debug_output_redacts_password() {
+        let cfg = base_config();
+        let debug = format!("{cfg:?}");
+        assert!(debug.contains("db.example.com"));
+        assert!(debug.contains("<redacted>"));
+        assert!(!debug.contains("secret"));
     }
 
     #[test]

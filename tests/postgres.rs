@@ -175,13 +175,38 @@ async fn postgres_source_reads_rows_columns_and_writes_audit() {
         .await
         .expect("write audit");
 
-    let run_count: i64 = sqlx::query_scalar("SELECT count(*) FROM RICOCHET_SYNC_RUNS")
+    for table in [
+        "ricochet_sync_runs",
+        "ricochet_record_logs",
+        "ricochet_record_history",
+    ] {
+        let in_test_schema: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+            .bind(format!("test_schema.{table}"))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(
+            in_test_schema,
+            "audit table missing from test_schema: {table}"
+        );
+        let in_public: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+            .bind(format!("public.{table}"))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(
+            !in_public,
+            "audit table must not be created in public: {table}"
+        );
+    }
+
+    let run_count: i64 = sqlx::query_scalar("SELECT count(*) FROM test_schema.RICOCHET_SYNC_RUNS")
         .fetch_one(&pool)
         .await
         .unwrap();
     assert_eq!(run_count, 1);
     let (status, rows_read, sync_name): (String, i64, String) = sqlx::query_as(
-        "SELECT STATUS, ROWS_READ, SYNC_NAME FROM RICOCHET_SYNC_RUNS WHERE RUN_ID = $1",
+        "SELECT STATUS, ROWS_READ, SYNC_NAME FROM test_schema.RICOCHET_SYNC_RUNS WHERE RUN_ID = $1",
     )
     .bind(run_id.to_string())
     .fetch_one(&pool)
@@ -191,37 +216,41 @@ async fn postgres_source_reads_rows_columns_and_writes_audit() {
     assert_eq!(rows_read, 12);
     assert_eq!(sync_name, "Accounts");
 
-    let log_count: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM RICOCHET_RECORD_LOGS WHERE RUN_ID = $1")
-            .bind(run_id.to_string())
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let log_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM test_schema.RICOCHET_RECORD_LOGS WHERE RUN_ID = $1",
+    )
+    .bind(run_id.to_string())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(log_count, 2);
     let (changed, meta): (Value, Value) = sqlx::query_as(
-        "SELECT CHANGED_FIELDS, MAPPING FROM RICOCHET_RECORD_LOGS WHERE RECORD_KEY = 'A1'",
+        "SELECT CHANGED_FIELDS, MAPPING FROM test_schema.RICOCHET_RECORD_LOGS WHERE RECORD_KEY = 'A1'",
     )
     .fetch_one(&pool)
     .await
     .unwrap();
     assert_eq!(changed["Name"]["to"], "Northwind");
     assert_eq!(meta[0]["destination_field"], "Name");
-    let failed_error: Option<String> =
-        sqlx::query_scalar("SELECT ERROR FROM RICOCHET_RECORD_LOGS WHERE RECORD_KEY = 'A2'")
+    let failed_error: Option<String> = sqlx::query_scalar(
+        "SELECT ERROR FROM test_schema.RICOCHET_RECORD_LOGS WHERE RECORD_KEY = 'A2'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(failed_error.as_deref(), Some("INVALID_FIELD"));
+
+    let history_count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM test_schema.RICOCHET_RECORD_HISTORY")
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(failed_error.as_deref(), Some("INVALID_FIELD"));
-
-    let history_count: i64 = sqlx::query_scalar("SELECT count(*) FROM RICOCHET_RECORD_HISTORY")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
     assert_eq!(history_count, 1, "failed records are omitted from history");
-    let history_key: String = sqlx::query_scalar("SELECT RECORD_KEY FROM RICOCHET_RECORD_HISTORY")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let history_key: String =
+        sqlx::query_scalar("SELECT RECORD_KEY FROM test_schema.RICOCHET_RECORD_HISTORY")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(history_key, "A1");
 
     // Re-running with existing audit tables exercises the idempotent DDL path.
@@ -231,7 +260,32 @@ async fn postgres_source_reads_rows_columns_and_writes_audit() {
         .write_audit(&second_run, &[])
         .await
         .expect("idempotent audit DDL");
-    let run_count: i64 = sqlx::query_scalar("SELECT count(*) FROM RICOCHET_SYNC_RUNS")
+    for table in [
+        "ricochet_sync_runs",
+        "ricochet_record_logs",
+        "ricochet_record_history",
+    ] {
+        let in_test_schema: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+            .bind(format!("test_schema.{table}"))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(
+            in_test_schema,
+            "audit table missing from test_schema: {table}"
+        );
+        let in_public: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+            .bind(format!("public.{table}"))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(
+            !in_public,
+            "audit table must not be created in public: {table}"
+        );
+    }
+
+    let run_count: i64 = sqlx::query_scalar("SELECT count(*) FROM test_schema.RICOCHET_SYNC_RUNS")
         .fetch_one(&pool)
         .await
         .unwrap();
