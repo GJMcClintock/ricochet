@@ -16,6 +16,19 @@ connections:
       database: ANALYTICS
       schema: MART
 
+  # Postgres source (password auth). Swap in this connection as the sync source
+  # if your modeled table lives in Postgres instead of Snowflake.
+  # - name: pg_warehouse
+  #   kind: postgres
+  #   config:
+  #     host: ${POSTGRES_HOST}
+  #     port: 5432
+  #     database: analytics
+  #     schema: mart
+  #     user: ${POSTGRES_USER}
+  #     password: ${POSTGRES_PASSWORD}
+  #     ssl_mode: prefer       # disable | prefer | require
+
   - name: crm
     kind: salesforce
     config:

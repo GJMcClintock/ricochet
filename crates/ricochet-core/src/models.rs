@@ -11,6 +11,7 @@ pub const MAX_PARALLELISM: i32 = 32;
 #[serde(rename_all = "snake_case")]
 pub enum ConnectionKind {
     Snowflake,
+    Postgres,
     Salesforce,
     Demo,
 }
@@ -19,6 +20,7 @@ impl ConnectionKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Snowflake => "snowflake",
+            Self::Postgres => "postgres",
             Self::Salesforce => "salesforce",
             Self::Demo => "demo",
         }
@@ -297,9 +299,9 @@ pub fn validate_sync_input(
     }
     if !matches!(
         source_kind,
-        ConnectionKind::Snowflake | ConnectionKind::Demo
+        ConnectionKind::Snowflake | ConnectionKind::Postgres | ConnectionKind::Demo
     ) {
-        return Err("source must be a Snowflake or demo connection".into());
+        return Err("source must be a Snowflake, Postgres, or demo connection".into());
     }
     if !matches!(dest_kind, ConnectionKind::Salesforce | ConnectionKind::Demo) {
         return Err("destination must be a Salesforce or demo connection".into());
@@ -393,5 +395,45 @@ mod tests {
         assert!(!valid_table_name("a..b"));
         assert!(!valid_table_name("1accounts"));
         assert!(!valid_table_name(""));
+    }
+
+    #[test]
+    fn sync_input_allows_postgres_source_only() {
+        let input = SyncInput {
+            name: "accounts".into(),
+            source_connection_id: Uuid::new_v4(),
+            destination_connection_id: Uuid::new_v4(),
+            raw_table: "RAW.ACCOUNTS".into(),
+            model_table: "public.accounts".into(),
+            destination_object: "Account".into(),
+            key_column: "id".into(),
+            key_field: "External_Id__c".into(),
+            mappings: vec![Mapping {
+                raw_column: "name".into(),
+                model_column: "name".into(),
+                destination_field: "Name".into(),
+            }],
+            sync_mode: SyncMode::Upsert,
+            delete_behavior: DeleteBehavior::Ignore,
+            initial_sync_mode: InitialSyncMode::HashDiff,
+            schedule_cron: None,
+            batch_size: 200,
+            parallelism: 4,
+            logging_enabled: true,
+            enabled: true,
+        };
+        assert!(
+            validate_sync_input(&input, ConnectionKind::Postgres, ConnectionKind::Demo).is_ok()
+        );
+        assert_eq!(
+            validate_sync_input(&input, ConnectionKind::Postgres, ConnectionKind::Postgres)
+                .unwrap_err(),
+            "destination must be a Salesforce or demo connection"
+        );
+        assert_eq!(
+            validate_sync_input(&input, ConnectionKind::Salesforce, ConnectionKind::Demo)
+                .unwrap_err(),
+            "source must be a Snowflake, Postgres, or demo connection"
+        );
     }
 }

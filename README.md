@@ -8,7 +8,7 @@ This repository is the **open-source core and self-hosted app** (Apache-2.0). Th
 
 ## Repository layout
 
-- `crates/ricochet-core/` — reusable open-source crate: sync engine, Snowflake/Salesforce/demo connectors, models, three-level mapping, hash-diff state, notifications, scheduling helpers, and the `ricochet.yml` apply planner.
+- `crates/ricochet-core/` — reusable open-source crate: sync engine, Snowflake/Postgres/Salesforce/demo connectors, models, three-level mapping, hash-diff state, notifications, scheduling helpers, and the `ricochet.yml` apply planner.
 - `src/` — self-hosted application: HTTP API, token/workspace auth, scheduler, demo lab, migrations, CLI, and embedded UI.
 - `web/`, `brand/`, `docs/`, `migrations/`, `ricochet.example.yml`, `Dockerfile`, `docker-compose.yml` — self-hosted UI, brand kit, docs, schema, and deployment files.
 
@@ -16,13 +16,13 @@ The private cloud repo owns hosted-only concerns: multi-tenant auth/SSO, billing
 
 ## What is in this build
 
-- **Sources:** Snowflake (key-pair JWT, SQL API v2) and a demo source backed by Postgres.
+- **Sources:** Snowflake (key-pair JWT, SQL API v2), Postgres (password auth, native `sqlx`), and a demo source backed by Postgres.
 - **Destinations:** Salesforce (OAuth 2.0 client credentials, Bulk API 2.0 ingest) and a demo destination backed by Postgres.
 - **Sync modes:** `insert`, `update`, `upsert`.
 - **Initial sync modes:** `hash_diff` (default) and `full_reload`.
 - **Delete behaviors:** `ignore`, `delete`, `clear`.
 - **Scheduling:** standard 5-field cron, evaluated in UTC, with multi-instance-safe claiming.
-- **Audit:** metadata logs in Postgres; optional mirror of run and record audit tables into Snowflake when the sync source is Snowflake.
+- **Audit:** metadata logs in Postgres; optional mirror of run and record audit tables into Snowflake or Postgres when that is the sync source.
 - **Notifications:** best-effort alerts on failed and partial runs (optional success) to Slack incoming webhooks, Microsoft Teams Workflows webhooks, or email via SMTP, with a delivery log. See [`docs/NOTIFICATIONS.md`](docs/NOTIFICATIONS.md).
 - **UI:** vanilla JS single-page app at `/` with token login, overview, sync builder, runs, record diffs, connections, notifications, and a demo lab.
 
@@ -112,10 +112,10 @@ Static assets (`/app.js`, `/styles.css`, brand tokens, logo) are embedded in the
 
 - **Workspace split:** reusable engine/connectors/mapping/notifications/config apply live in `crates/ricochet-core` (package `ricochet-core`); the self-hosted API, auth, scheduler, demo, and CLI live in the root `ricochet` package and re-export core modules. The private cloud companion depends on `ricochet-core` and does not fork the engine.
 - **Control plane:** Postgres tables for `workspaces`, `api_keys`, `connections` (encrypted config), `syncs`, `sync_runs`, `record_state`, `sync_membership`, `record_logs`, notification channels (encrypted config) and delivery log, and `demo_*` tables. Migrations live in `migrations/` and are embedded.
-- **Connectors:** Snowflake source signs a key-pair JWT and calls SQL API v2 `/api/v2/statements` (`account`, `user`, `private_key_pem` PKCS#8 or PKCS#1, `warehouse`, `database`, `schema`, optional `role`). `account` must be a Snowflake account identifier; loopback URLs are accepted only for connector tests. Salesforce destination uses OAuth 2.0 client credentials and Bulk API 2.0 ingest (`login_url` default `https://login.salesforce.com`, must be a `*.salesforce.com` HTTPS URL or loopback for tests, `client_id`, `client_secret`, `api_version` default `63.0`).
+- **Connectors:** Snowflake source signs a key-pair JWT and calls SQL API v2 `/api/v2/statements` (`account`, `user`, `private_key_pem` PKCS#8 or PKCS#1, `warehouse`, `database`, `schema`, optional `role`). `account` must be a Snowflake account identifier; loopback URLs are accepted only for connector tests. Postgres source uses native `sqlx` connections (`host`, `port` default `5432`, `database`, `schema`, `user`, `password`, `ssl_mode` `disable`/`prefer` default/`require`); `host` must be a hostname or IPv4 address (no URLs/userinfo), identifiers must be simple, and loopback hosts are accepted only with the test-only flag. Tables may be `table`, `schema.table`, or `database.schema.table` (the database must match the connection config). Salesforce destination uses OAuth 2.0 client credentials and Bulk API 2.0 ingest (`login_url` default `https://login.salesforce.com`, must be a `*.salesforce.com` HTTPS URL or loopback for tests, `client_id`, `client_secret`, `api_version` default `63.0`).
 - **Engine:** reads `SELECT key_column AS "__key", model_column AS cN ... FROM model_table`, batches rows (`batch_size` 1..10000), and writes with `parallelism` 1..32 via `buffer_unordered`. `raw_table` is lineage origin and is not queried.
 - **State and hash diff:** state is stored per `(workspace, destination connection, destination object, key field, record key)`. `hash_diff` compares only mapped destination fields against `record_state`; missing and null are treated equal. Unchanged rows are skipped; upsert/update syncs adopt their keys into membership so later removals still honor delete behavior. Insert mode never adopts existing keys — it must not delete or clear records it did not create. `ignore` removals drop this sync's membership for the key but keep `record_state` (the destination was untouched), so a key that returns is not re-inserted as a duplicate or re-pushed wholesale; each leave/return transition logs one `ignore` action. `full_reload` pushes every row on every run (update/upsert). A successful delete or clear resets shared state and memberships for that destination record across syncs, so another sync that still contains the key repairs the destination on its next run instead of trusting stale state. Failed records are logged, not checkpointed, and retried next run: delivery is at-least-once, so destination writes should be idempotent. One running run per sync is enforced by a partial unique index; interrupted runs are marked failed at startup.
-- **Audit mirror:** when `logging_enabled` is true and the sync source is Snowflake, run and record audit rows are mirrored to `RICOCHET_SYNC_RUNS`, `RICOCHET_RECORD_LOGS`, and `RICOCHET_RECORD_HISTORY` in the Snowflake session database/schema. Failures are recorded in `sync_runs.logging_error` and do not fail the sync. See [`docs/SNOWFLAKE_LOGGING.md`](docs/SNOWFLAKE_LOGGING.md).
+- **Audit mirror:** when `logging_enabled` is true and the sync source is Snowflake or Postgres, run and record audit rows are mirrored to `RICOCHET_SYNC_RUNS`, `RICOCHET_RECORD_LOGS`, and `RICOCHET_RECORD_HISTORY` in the source database/schema (Snowflake variant tables, or Postgres `TEXT`/`TIMESTAMPTZ`/`BIGINT`/`JSONB` tables). Failures are recorded in `sync_runs.logging_error` and do not fail the sync. See [`docs/SNOWFLAKE_LOGGING.md`](docs/SNOWFLAKE_LOGGING.md).
 - **Mapping:** each mapping is `{raw_column, model_column, destination_field}`. The smart mapping endpoints normalize camelCase/snake_case, strip Salesforce `__c`, expand aliases, and use token overlap plus edit distance with greedy one-to-one assignment. Scores are 0..1; confidence is high (>= 0.999), medium (>= 0.8), otherwise low; threshold is 0.72. Suggestions are always reviewable in the UI before saving.
 
 More detail: [API reference](docs/API.md), [Config as code](docs/CONFIG_AS_CODE.md), [Notifications](docs/NOTIFICATIONS.md), [Snowflake logging](docs/SNOWFLAKE_LOGGING.md), [Hosted deployment](docs/HOSTED.md), [Research notes](docs/RESEARCH.md).
@@ -130,11 +130,12 @@ The visual identity lives in [`brand/`](brand/): `brand/brand-guide.md` (positio
 cargo test --workspace
 ```
 
-Unit tests need no services. Engine/apply tests require a reachable Postgres admin connection to create and drop temporary databases; `TEST_DATABASE_URL` defaults to `postgres://localhost/postgres`. The suite includes unit, connector mock (Snowflake SQL API/JWT/audit writeback and Salesforce Bulk API 2.0), engine integration, apply (config-as-code), and notification delivery tests. Snowflake/Salesforce mock tests have not been replaced by a live-account verification; see [`docs/NOTIFICATIONS.md`](docs/NOTIFICATIONS.md) for notification test coverage and limits.
+Unit tests need no services. Engine/apply/Postgres connector tests require a reachable Postgres admin connection to create and drop temporary databases; `TEST_DATABASE_URL` defaults to `postgres://localhost/postgres`. The suite includes unit, connector mock (Snowflake SQL API/JWT/audit writeback and Salesforce Bulk API 2.0), live local Postgres source/columns/audit test, engine integration, apply (config-as-code), and notification delivery tests. Snowflake/Salesforce mock tests have not been replaced by a live-account verification; see [`docs/NOTIFICATIONS.md`](docs/NOTIFICATIONS.md) for notification test coverage and limits.
 
 ## Status and known limits
 
 - Real Snowflake writeback (audit tables) is implemented but not verified against a live Snowflake account in this build. The Snowflake SQL API/audit flow and Salesforce Bulk API flow pass local mock-server tests, but neither has been exercised against live production accounts here.
+- Postgres source support uses password authentication only; IAM/SSL client-cert auth and BigQuery/Databricks/Redshift sources are not implemented yet. Ensure the configured role has `SELECT` on the model table and, for audit writeback, `CREATE` in the schema plus `INSERT` on the three `RICOCHET_*` tables.
 - The source fetch currently loads all rows into memory. Streaming large tables (for example 900k rows) is a roadmap item.
 - Snowflake identifiers use normal unquoted SQL semantics (folded to uppercase), so quoted mixed-case table/column names are not supported yet.
 - Salesforce tokens refresh on a conservative TTL (at most 30 minutes) inside a long run; there is no forced refresh-and-retry on an unexpected early 401, which fails that batch and leaves its rows for the next run.
@@ -142,7 +143,7 @@ Unit tests need no services. Engine/apply tests require a reachable Postgres adm
 - Authentication is workspace API bearer tokens only. There are no OAuth sessions, roles, per-user accounts, token expiry/scopes, or rotation API yet.
 - Connection and notification configs are encrypted at rest. Sync state, record logs (including synced field values), runs, and notification delivery metadata live in Postgres as plaintext JSONB; hosted deployments need an encrypted, network-restricted database and should add per-workspace envelope encryption before handling sensitive tenants.
 - Notifications are best effort with a 10-second timeout: there is no retry queue or per-channel rate limiting yet, and SMTP/Teams/Slack delivery has not been verified against live external services in the test suite.
-- Audit mirroring to Snowflake happens only when the sync's source connection is Snowflake.
+- Audit mirroring happens when the sync's source connection is Snowflake or Postgres; other source kinds keep Postgres-only control-plane logs.
 - Ignored-removal keys keep their `record_state` rows so returning keys never duplicate; there is no state garbage-collection job for keys that never return yet.
 - No dbt integration in this OSS core. Cloud's repo-backed dbt docs/lineage sandbox is planned/design and stays fail-closed until real adapters are wired; generated docs HTML, lineage metadata, and capability URLs are kept in Cloud Postgres for the MVP, while raw manifests and logs are not stored. No Salesforce field-type transforms, and no rate-limit tuning beyond batch/parallelism controls yet.
 - The UI was smoke-tested in a real browser for login, overview, demo, sync builder schema/suggest/create, run navigation/polling, record-log filtering, connections, notifications (list and failed test delivery), and light/dark themes. Add-channel form submission, edit-save, delete confirmations, manual connection creation, and live connectors were not exhaustively exercised in the browser.

@@ -224,7 +224,7 @@
   }
 
   function kindPill(kind) {
-    const labels = { snowflake: "Snowflake", salesforce: "Salesforce", demo: "Demo", slack: "Slack", teams: "Microsoft Teams", email: "Email" };
+    const labels = { snowflake: "Snowflake", postgres: "Postgres", salesforce: "Salesforce", demo: "Demo", slack: "Slack", teams: "Microsoft Teams", email: "Email" };
     return `<span class="pill kind-${esc(kind)}">${esc(labels[kind] || kind)}</span>`;
   }
 
@@ -789,8 +789,17 @@
   function overviewHtml() {
     const o = state.overview || { connections: 0, syncs: 0, enabled_syncs: 0, runs: 0, failed_runs: 0, recent_runs: [] };
     const snowflakeCount = state.connections.filter((c) => c.kind === "snowflake").length;
+    const postgresCount = state.connections.filter((c) => c.kind === "postgres").length;
     const salesforceCount = state.connections.filter((c) => c.kind === "salesforce").length;
     const demoCount = state.connections.filter((c) => c.kind === "demo").length;
+    const warehouseLabel = snowflakeCount ? "Snowflake" : postgresCount ? "Postgres" : "Snowflake";
+    const warehouseMeta = snowflakeCount && postgresCount
+      ? `${snowflakeCount} Snowflake · ${postgresCount} Postgres`
+      : snowflakeCount
+        ? `${snowflakeCount} conn · key-pair JWT`
+        : postgresCount
+          ? `${postgresCount} conn · password auth`
+          : demoCount ? "demo connector · hash diff" : "key-pair JWT / password";
     const hasDemo = !!state.demo;
     const heroActions = [
       hasDemo
@@ -811,7 +820,7 @@
     const onboarding = !state.syncs.length ? `<div class="card" style="margin-top:16px">
       <div class="card-head"><h2>Bring up your first route</h2><span class="mono-label">3 moves</span></div>
       <div class="card-body grid" style="grid-template-columns:repeat(auto-fit,minmax(220px,1fr))">
-        <div><div class="mono-label">01 / Connect</div><p style="margin-top:6px;font-weight:500">Add Snowflake + Salesforce</p><p class="help" style="margin-top:4px">Key-pair auth for Snowflake. Client-credentials OAuth for Salesforce. Configs are encrypted at rest.</p></div>
+        <div><div class="mono-label">01 / Connect</div><p style="margin-top:6px;font-weight:500">Add Snowflake or Postgres + Salesforce</p><p class="help" style="margin-top:4px">Key-pair auth for Snowflake or password auth for Postgres. Client-credentials OAuth for Salesforce. Configs are encrypted at rest.</p></div>
         <div><div class="mono-label">02 / Map</div><p style="margin-top:6px;font-weight:500">Raw → model → destination</p><p class="help" style="margin-top:4px">Load schemas and let smart mapping line up columns; review every row before saving.</p></div>
         <div><div class="mono-label">03 / Sync</div><p style="margin-top:6px;font-weight:500">Pick a mode and schedule</p><p class="help" style="margin-top:4px">Upsert, insert, or update; hash-diff or full reload; deletes, clears, or keep.</p></div>
       </div>
@@ -827,13 +836,13 @@
       <div>
         <div class="eyebrow">${hasDemo ? "Demo lab ready" : "Snowflake → Salesforce first"}</div>
         <h2>${state.syncs.length ? "Your routes are armed." : "Route warehouse truth into the tools your team uses."}</h2>
-        <p>${state.syncs.length ? "Hash-diffed pushes, explicit field lineage, and warehouse audit tables. Pick a sync, run it, and inspect exactly which records moved." : "Start with the local demo lab to exercise a full sync loop, or connect a real Snowflake warehouse and Salesforce org."}</p>
+        <p>${state.syncs.length ? "Hash-diffed pushes, explicit field lineage, and warehouse audit tables. Pick a sync, run it, and inspect exactly which records moved." : "Start with the local demo lab to exercise a full sync loop, or connect a real Snowflake or Postgres warehouse and Salesforce org."}</p>
         <div class="hero-actions">${heroActions}</div>
       </div>
       <div class="hero-panel">
         <div class="mono-label" style="margin-bottom:10px">Active route</div>
         <div class="route-diagram">
-          <div class="route-node src"><span class="dot" aria-hidden="true"></span><span class="route-label">Snowflake</span><span class="route-meta">${snowflakeCount ? `${snowflakeCount} conn · key-pair JWT` : demoCount ? "demo connector · hash diff" : "key-pair JWT"}</span></div>
+          <div class="route-node src"><span class="dot" aria-hidden="true"></span><span class="route-label">${warehouseLabel}</span><span class="route-meta">${warehouseMeta}</span></div>
           <div class="route-wire accent" aria-hidden="true"></div>
           <div class="route-node dst"><span class="dot" aria-hidden="true"></span><span class="route-label">Salesforce</span><span class="route-meta">${salesforceCount ? `${salesforceCount} conn · Bulk API 2.0` : demoCount ? "demo connector · bulk upsert" : "Bulk API 2.0"}</span></div>
         </div>
@@ -897,7 +906,7 @@
   function viewSyncs() {
     const body = state.syncs.length
       ? `<div class="sync-grid">${state.syncs.map(syncCard).join("")}</div>`
-      : `<div class="card"><div class="empty-state"><div class="es-mark" aria-hidden="true">→</div><h3>No syncs configured yet</h3><p>Connect Snowflake and Salesforce, point at a modeled table, and preview the exact destination diff before writing a single record.</p><div class="row" style="justify-content:center"><a class="btn btn-primary" href="#/syncs/new">New sync</a>${state.demo ? "" : `<button class="btn" id="syncs-demo" type="button">Set up demo lab</button>`}</div></div></div>`;
+      : `<div class="card"><div class="empty-state"><div class="es-mark" aria-hidden="true">→</div><h3>No syncs configured yet</h3><p>Connect Snowflake or Postgres and Salesforce, point at a modeled table, and preview the exact destination diff before writing a single record.</p><div class="row" style="justify-content:center"><a class="btn btn-primary" href="#/syncs/new">New sync</a>${state.demo ? "" : `<button class="btn" id="syncs-demo" type="button">Set up demo lab</button>`}</div></div></div>`;
     mount(
       `${pageHead("Routes", "Syncs", "Each sync maps a raw table through a modeled table into one destination object, then tracks what has already landed.", `<a class="btn" href="#/demo">Demo lab</a><a class="btn btn-primary" href="#/syncs/new">New sync <span class="arrow" aria-hidden="true">→</span></a>`)}${body}`,
       "/syncs"
@@ -1053,7 +1062,7 @@
       </div>
       ${running ? `<div class="alert info" style="margin-bottom:16px"><div><div class="a-title">Run in progress</div><div>The engine is pushing rows in batches. This view refreshes when the run completes.</div></div></div>` : ""}
       ${run.error ? `<div class="alert" style="margin-bottom:16px"><div><div class="a-title">Run failed before completion</div><div>${esc(run.error)}</div></div></div>` : ""}
-      ${run.logging_error ? `<div class="alert warning" style="margin-bottom:16px"><div><div class="a-title">Snowflake audit writeback failed</div><div>${esc(run.logging_error)}</div><div class="help" style="margin-top:4px">The destination sync result above still stands. The control-plane record log below is intact.</div></div></div>` : ""}
+      ${run.logging_error ? `<div class="alert warning" style="margin-bottom:16px"><div><div class="a-title">Warehouse audit writeback failed</div><div>${esc(run.logging_error)}</div><div class="help" style="margin-top:4px">The destination sync result above still stands. The control-plane record log below is intact.</div></div></div>` : ""}
       <div style="margin-bottom:16px">${countsStrip(run)}</div>
       <div class="card">
         <div class="card-head">
@@ -1158,6 +1167,22 @@
   }
 
   function connectionFieldsHtml(kind) {
+    if (kind === "postgres") {
+      return `<div class="form-grid">
+        <label class="field"><span class="label">Host</span><input class="input mono" name="host" placeholder="db.internal.example.com" autocomplete="off" required></label>
+        <label class="field"><span class="label">Port</span><input class="input mono" name="port" type="number" min="1" max="65535" step="1" value="5432" autocomplete="off" required></label>
+        <label class="field"><span class="label">Database</span><input class="input mono" name="database" placeholder="analytics" autocomplete="off" required></label>
+        <label class="field"><span class="label">Schema</span><input class="input mono" name="schema" value="public" autocomplete="off" required></label>
+        <label class="field"><span class="label">User</span><input class="input mono" name="user" placeholder="ricochet_reader" autocomplete="off" required></label>
+        <label class="field"><span class="label">Password</span><input class="input mono" name="password" type="password" autocomplete="new-password" required></label>
+        <label class="field"><span class="label">SSL mode</span><select class="input" name="ssl_mode">
+          <option value="prefer" selected>prefer · TLS if available</option>
+          <option value="require">require · TLS required</option>
+          <option value="disable">disable · no TLS</option>
+        </select></label>
+        <div class="span-all help">Uses password authentication. Loopback hosts (localhost / 127.0.0.1) are disabled unless the test-only loopback flag is set. Use <span class="code-inline">require</span> for hosted Postgres.</div>
+      </div>`;
+    }
     if (kind === "snowflake") {
       return `<div class="form-grid">
         <label class="field"><span class="label">Account identifier</span><input class="input mono" name="account" placeholder="org-account" autocomplete="off" required></label>
@@ -1184,12 +1209,12 @@
   function viewConnections() {
     const cards = state.connections.length
       ? `<div class="conn-grid">${state.connections.map(connectionCard).join("")}</div>`
-      : `<div class="card"><div class="inline-empty">No connections yet. Add Snowflake + Salesforce below, or let the demo lab create sandbox connectors.</div></div>`;
+      : `<div class="card"><div class="inline-empty">No connections yet. Add Snowflake or Postgres + Salesforce below, or let the demo lab create sandbox connectors.</div></div>`;
     const kind = state.connKind;
-    const tabs = [["snowflake", "Snowflake"], ["salesforce", "Salesforce"], ["demo", "Demo"]]
+    const tabs = [["snowflake", "Snowflake"], ["postgres", "Postgres"], ["salesforce", "Salesforce"], ["demo", "Demo"]]
       .map(([k, label]) => `<button class="kind-tab ${kind === k ? "active" : ""}" type="button" data-kind-tab="${k}">${label}</button>`)
       .join("");
-    const inner = `${pageHead("Connections", "Connections", "Credentials are encrypted at rest with ChaCha20-Poly1305 and never returned by the API. Snowflake uses key-pair JWT; Salesforce uses OAuth client credentials.")}
+    const inner = `${pageHead("Connections", "Connections", "Credentials are encrypted at rest with ChaCha20-Poly1305 and never returned by the API. Snowflake uses key-pair JWT, Postgres uses password auth, and Salesforce uses OAuth client credentials.")}
       ${cards}
       <div class="card" style="margin-top:18px" id="add-connection">
         <div class="card-head"><div><h2>Add a connection</h2><div class="help" style="margin-top:2px">One connection can back many syncs. Names are unique per workspace.</div></div></div>
@@ -1197,7 +1222,7 @@
           <div class="kind-tabs" role="tablist" aria-label="Connection kind">${tabs}</div>
           <form id="connection-form" novalidate>
             <div class="form-grid">
-              <label class="field span-all"><span class="label">Connection name</span><input class="input" name="name" placeholder="${kind === "snowflake" ? "Production Snowflake" : kind === "salesforce" ? "Sales Cloud" : "Sandbox demo"}" autocomplete="off" required></label>
+              <label class="field span-all"><span class="label">Connection name</span><input class="input" name="name" placeholder="${kind === "snowflake" ? "Production Snowflake" : kind === "postgres" ? "Production Postgres" : kind === "salesforce" ? "Sales Cloud" : "Sandbox demo"}" autocomplete="off" required></label>
               <div class="span-all">${connectionFieldsHtml(kind)}</div>
             </div>
             <div class="form-error" id="conn-error" style="display:none;margin-top:14px" role="alert"></div>
@@ -1245,6 +1270,16 @@
         };
         const role = String(fd.get("role") || "").trim();
         if (role) config.role = role;
+      } else if (kind === "postgres") {
+        config = {
+          host: String(fd.get("host") || "").trim(),
+          port: Number(fd.get("port") || 5432),
+          database: String(fd.get("database") || "").trim(),
+          schema: String(fd.get("schema") || "").trim(),
+          user: String(fd.get("user") || "").trim(),
+          password: String(fd.get("password") || ""),
+          ssl_mode: String(fd.get("ssl_mode") || "prefer").trim(),
+        };
       } else if (kind === "salesforce") {
         config = {
           login_url: String(fd.get("login_url") || "").trim() || "https://login.salesforce.com",
@@ -1557,13 +1592,13 @@
   }
 
   function usableAsSource(c) {
-    return c.kind === "snowflake" || (c.kind === "demo" && c.demo_role !== "destination");
+    return c.kind === "snowflake" || c.kind === "postgres" || (c.kind === "demo" && c.demo_role !== "destination");
   }
   function usableAsDestination(c) {
     return c.kind === "salesforce" || (c.kind === "demo" && c.demo_role !== "source");
   }
   function defaultSourceId() {
-    const c = state.connections.find((x) => x.kind === "snowflake") || state.connections.find(usableAsSource);
+    const c = state.connections.find((x) => x.kind === "snowflake") || state.connections.find((x) => x.kind === "postgres") || state.connections.find(usableAsSource);
     return c?.id || "";
   }
   function defaultDestId() {
@@ -1722,7 +1757,7 @@
 
     return `<a class="crumb" href="#/syncs"><span aria-hidden="true">←</span> All syncs</a>
       ${pageHead(editing ? "Sync builder / edit" : "Sync builder / new", editing ? `Edit ${esc(f.name || "sync")}` : "New sync", "Define the route, the write contract, and the raw → model → destination mapping. Save, then run it from the sync list or demo lab.")}
-      ${noConnections ? `<div class="alert info" style="margin-bottom:16px"><div><div class="a-title">Connections needed</div><div>Add one source connection (Snowflake, or the demo lab) and one destination connection (Salesforce, or the demo lab) before saving. <a href="#/connections" style="text-decoration:underline">Open connections</a> or <a href="#/demo" style="text-decoration:underline">set up the demo lab</a>.</div></div></div>` : ""}
+      ${noConnections ? `<div class="alert info" style="margin-bottom:16px"><div><div class="a-title">Connections needed</div><div>Add one source connection (Snowflake, Postgres, or the demo lab) and one destination connection (Salesforce, or the demo lab) before saving. <a href="#/connections" style="text-decoration:underline">Open connections</a> or <a href="#/demo" style="text-decoration:underline">set up the demo lab</a>.</div></div></div>` : ""}
       <form id="sync-form" novalidate>
         <div class="stack">
           <section class="card">
@@ -1730,10 +1765,10 @@
             <div class="card-body">
               <div class="form-grid">
                 <label class="field span-all"><span class="label">Sync name</span><input class="input" id="f-name" value="${attr(f.name)}" placeholder="Accounts → Salesforce" autocomplete="off" required></label>
-                <label class="field"><span class="label">Source connection <span class="opt">Snowflake / demo</span></span><select class="input" id="f-source" required>${sourceOptions || `<option value="">No source connections</option>`}</select></label>
+                <label class="field"><span class="label">Source connection <span class="opt">Snowflake / Postgres / demo</span></span><select class="input" id="f-source" required>${sourceOptions || `<option value="">No source connections</option>`}</select></label>
                 <label class="field"><span class="label">Destination connection <span class="opt">Salesforce / demo</span></span><select class="input" id="f-dest" required>${destOptions || `<option value="">No destination connections</option>`}</select></label>
                 <label class="field"><span class="label">Raw table <span class="opt">lineage origin</span></span><input class="input mono" id="f-raw-table" value="${attr(f.raw_table)}" placeholder="RAW.ACCOUNTS" autocomplete="off" spellcheck="false" required></label>
-                <label class="field"><span class="label">Model table <span class="opt">queried from Snowflake</span></span><input class="input mono" id="f-model-table" value="${attr(f.model_table)}" placeholder="MART.ACCOUNTS" autocomplete="off" spellcheck="false" required></label>
+                <label class="field"><span class="label">Model table <span class="opt">queried from warehouse</span></span><input class="input mono" id="f-model-table" value="${attr(f.model_table)}" placeholder="MART.ACCOUNTS" autocomplete="off" spellcheck="false" required></label>
                 <label class="field"><span class="label">Destination object</span><input class="input mono" id="f-object" value="${attr(f.destination_object)}" placeholder="Account" autocomplete="off" spellcheck="false" required></label>
                 <label class="field"><span class="label">Key column <span class="opt">unique in model</span></span><input class="input mono" id="f-key-column" value="${attr(f.key_column)}" placeholder="account_key" autocomplete="off" spellcheck="false" required></label>
                 <label class="field"><span class="label">Destination key field <span class="opt">external ID</span></span><input class="input mono" id="f-key-field" value="${attr(f.key_field)}" placeholder="External_Id__c" list="dest-field-list" autocomplete="off" spellcheck="false" required></label>
@@ -1766,7 +1801,7 @@
               </div>
               <div id="mode-help">${modeHelpHtml()}</div>
               <div class="form-grid">
-                <label class="check"><input type="checkbox" id="f-logging" ${f.logging_enabled ? "checked" : ""}><span><strong>Write audit tables back to Snowflake</strong><small>Mirror sync runs, record logs, and change history into RICOCHET_* tables in the source connection’s database/schema. Control-plane logs are always kept locally.</small></span></label>
+                <label class="check"><input type="checkbox" id="f-logging" ${f.logging_enabled ? "checked" : ""}><span><strong>Write audit tables back to warehouse</strong><small>Mirror sync runs, record logs, and change history into RICOCHET_* tables in a Snowflake or Postgres source connection’s database/schema. Control-plane logs are always kept locally.</small></span></label>
                 <label class="check"><input type="checkbox" id="f-enabled" ${f.enabled ? "checked" : ""}><span><strong>Enable scheduled runs</strong><small>When off, the scheduler skips this sync; manual and API runs still work.</small></span></label>
               </div>
               <p class="help">Schedule expressions use standard 5-field cron in UTC, e.g. <span class="code-inline">*/15 * * * *</span> (every 15 minutes) or <span class="code-inline">0 6 * * 1-5</span> (weekdays at 06:00). Leave blank for manual or API-triggered runs only.</p>

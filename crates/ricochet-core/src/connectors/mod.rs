@@ -1,4 +1,5 @@
 pub mod demo;
+pub mod postgres;
 pub mod salesforce;
 pub mod snowflake;
 
@@ -200,6 +201,10 @@ pub async fn build_source(
                 http.clone(),
             )?))
         }
+        ConnectionKind::Postgres => {
+            let cfg: postgres::PostgresConfig = decrypt_config(cipher, connection)?;
+            Ok(Arc::new(postgres::PostgresSource::new(cfg)?))
+        }
         ConnectionKind::Demo => Ok(Arc::new(demo::DemoSource::new(
             pool.clone(),
             connection.workspace_id,
@@ -233,6 +238,9 @@ pub async fn build_destination(
         ConnectionKind::Snowflake => Err(ConnectorError::new(
             "a Snowflake connection cannot be used as a destination",
         )),
+        ConnectionKind::Postgres => Err(ConnectorError::new(
+            "a Postgres connection cannot be used as a destination",
+        )),
     }
 }
 
@@ -242,6 +250,11 @@ pub fn validate_connection_config(kind: ConnectionKind, config: &Value) -> Resul
         ConnectionKind::Snowflake => {
             let cfg: snowflake::SnowflakeConfig = serde_json::from_value(config.clone())
                 .map_err(|e| format!("invalid Snowflake config: {e}"))?;
+            cfg.validate()
+        }
+        ConnectionKind::Postgres => {
+            let cfg: postgres::PostgresConfig = serde_json::from_value(config.clone())
+                .map_err(|e| format!("invalid Postgres config: {e}"))?;
             cfg.validate()
         }
         ConnectionKind::Salesforce => {
@@ -260,6 +273,11 @@ pub fn connection_detail(kind: ConnectionKind, config: &Value) -> String {
             let cfg: Option<snowflake::SnowflakeConfig> =
                 serde_json::from_value(config.clone()).ok();
             cfg.map(|c| format!("{}/{} · warehouse {}", c.database, c.schema, c.warehouse))
+                .unwrap_or_default()
+        }
+        ConnectionKind::Postgres => {
+            let cfg: Option<postgres::PostgresConfig> = serde_json::from_value(config.clone()).ok();
+            cfg.map(|c| format!("{}/{} · {}:{}", c.database, c.schema, c.host, c.port))
                 .unwrap_or_default()
         }
         ConnectionKind::Salesforce => {

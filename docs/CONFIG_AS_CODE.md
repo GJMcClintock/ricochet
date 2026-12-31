@@ -25,7 +25,7 @@ version: 1
 
 connections:
   - name: warehouse
-    kind: snowflake            # snowflake | salesforce | demo
+    kind: snowflake            # snowflake | postgres | salesforce | demo
     config:                    # same config shape as POST /api/connections
       account: ${SNOWFLAKE_ACCOUNT}
       user: ${SNOWFLAKE_USER}

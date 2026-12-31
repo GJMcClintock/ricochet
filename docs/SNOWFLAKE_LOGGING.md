@@ -1,8 +1,8 @@
 # Snowflake audit logging
 
-Ricochet always writes its control-plane logs to Postgres (`sync_runs`, `record_logs`). When a sync has `logging_enabled=true` **and its source connection is Snowflake**, the engine also mirrors the audit trail into that Snowflake account, using the same source connection credentials and session database/schema.
+Ricochet always writes its control-plane logs to Postgres (`sync_runs`, `record_logs`). When a sync has `logging_enabled=true` **and its source connection is Snowflake or Postgres**, the engine also mirrors the audit trail into that source warehouse, using the same source connection credentials and session database/schema. Postgres audit tables use native `TEXT`, `TIMESTAMPTZ`, `BIGINT`, and `JSONB` columns with the same names below; query them with Postgres syntax (`CHANGED_FIELDS -> 'AnnualRevenue'` etc.) instead of Snowflake `VARIANT`/`FLATTEN` examples.
 
-Mirroring is best effort. It runs after the sync's records are processed. Any Snowflake failure (missing grants, suspended warehouse, network) is caught, the run still finishes with its sync status intact, and the error text is stored in `sync_runs.logging_error`.
+Mirroring is best effort. It runs after the sync's records are processed. Any warehouse failure (missing grants, suspended warehouse, network, read-only Postgres role) is caught, the run still finishes with its sync status intact, and the error text is stored in `sync_runs.logging_error`.
 
 > **Verification status:** the writeback code is implemented and covered by unit/mock paths, but has not been verified against a live Snowflake account in this build. Exercise it in a non-production database first.
 
@@ -10,7 +10,7 @@ Mirroring is best effort. It runs after the sync's records are processed. Any Sn
 
 - The Snowflake role in the connection config has `USAGE` on the session database and schema, `CREATE TABLE` in that schema (for first-run `CREATE TABLE IF NOT EXISTS`), and `INSERT` on the three tables. A running warehouse is required to execute the statements.
 - `RICOCHET_...` tables are created in the connection's configured `database` and `schema`. Qualified table names in `model_table` do not change where audit tables land.
-- Logging is only mirrored when the sync's **source** connection is Snowflake. Syncs using the demo source keep Postgres-only logs.
+- Logging is only mirrored when the sync's **source** connection is Snowflake or Postgres. Syncs using the demo source keep Postgres-only control-plane logs.
 
 ## Tables
 

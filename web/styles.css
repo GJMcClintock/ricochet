@@ -442,6 +442,7 @@ fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .conn-card h3 { font-size: 15px; }
 .conn-card .conn-detail { font-family: var(--rc-font-mono); font-size: 11px; color: var(--rc-ink-muted); overflow-wrap: anywhere; }
 .kind-snowflake { background: var(--rc-secondary-subtle); color: var(--rc-secondary); }
+.kind-postgres { background: var(--rc-secondary-subtle); color: var(--rc-secondary); }
 .kind-salesforce { background: var(--rc-accent-subtle); color: var(--rc-accent); }
 .kind-demo { background: var(--rc-warning-subtle); color: var(--rc-warning); }
 .kind-slack { background: var(--rc-secondary-subtle); color: var(--rc-secondary); }

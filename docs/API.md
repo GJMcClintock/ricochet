@@ -26,7 +26,7 @@ Exceptions: `GET /healthz` and `GET /api/health` need no auth. The UI at `/` sto
 | GET | `/api/connections/{id}/columns?table=` | Source schema: `{"columns":[{name, data_type}]}`. Demo returns columns from stored rows; Snowflake introspects the table. |
 | GET | `/api/connections/{id}/fields?object=` | Destination fields: `{"fields":[{name,label,data_type,external_id,createable,updateable,nillable}]}`. |
 
-`kind` is `snowflake`, `salesforce`, or `demo`. The config is encrypted at rest with ChaCha20-Poly1305 using `RICOCHET_ENCRYPTION_KEY`, with the workspace id as AAD. API-created demo connections ignore config and store `{}` (usable on either side); seeded demo connections store their `source`/`destination` role.
+`kind` is `snowflake`, `postgres`, `salesforce`, or `demo`. The config is encrypted at rest with ChaCha20-Poly1305 using `RICOCHET_ENCRYPTION_KEY`, with the workspace id as AAD. API-created demo connections ignore config and store `{}` (usable on either side); seeded demo connections store their `source`/`destination` role.
 
 Snowflake config (`source` only):
 
@@ -47,6 +47,26 @@ Snowflake config (`source` only):
 ```
 
 `role` is optional. `private_key_pem` accepts PKCS#8 or PKCS#1 RSA PEM. The connector signs a key-pair JWT for Snowflake SQL API v2 (`/api/v2/statements`). `account` must be an account identifier such as `org-account`. A loopback URL (`http://127.0.0.1:<port>` or `http://localhost:<port>`) is accepted only when the test-only `RICOCHET_ALLOW_LOOPBACK_CONNECTORS=true` switch is set; it is disabled by default so hosted tenants cannot target same-host services. `database` must be a simple identifier. Seeded demo connections carry a `demo_role` (`source` or `destination`); the API rejects using one on the wrong side.
+
+Postgres config (`source` only):
+
+```json
+{
+  "kind": "postgres",
+  "name": "Analytics Postgres",
+  "config": {
+    "host": "db.internal.example.com",
+    "port": 5432,
+    "database": "analytics",
+    "schema": "mart",
+    "user": "ricochet_reader",
+    "password": "...",
+    "ssl_mode": "prefer"
+  }
+}
+```
+
+`port` defaults to `5432` and `ssl_mode` defaults to `prefer` (`disable` | `prefer` | `require`; use `require` for hosted Postgres). `host` must be a hostname or IPv4 address with no scheme, path, port, or userinfo. `database`, `schema`, and `user` must be simple identifiers. Loopback hosts (`localhost`, `127.0.0.0/8`) require the test-only `RICOCHET_ALLOW_LOOPBACK_CONNECTORS=true` switch. Table names may be `table`, `schema.table`, or `database.schema.table` (database must match config). The connection summary only exposes `database/schema · host:port`, never the password.
 
 Salesforce config (`destination` only):
 
@@ -113,7 +133,7 @@ Normalization covers camelCase/snake_case, the Salesforce `__c` suffix, and alia
 }
 ```
 
-- `source_connection_id` must be a Snowflake or demo connection; `destination_connection_id` must be Salesforce or demo.
+- `source_connection_id` must be a Snowflake, Postgres, or demo connection; `destination_connection_id` must be Salesforce or demo.
 - `raw_table`, `model_table`: simple identifiers or up to three dot-separated parts (`DB.SCHEMA.TABLE`). Table names use letters, digits, `_`, `$`. `raw_table` is lineage origin only and is never queried; the engine queries `model_table`.
 - The engine runs `SELECT key_column AS "__key", <each model_column> AS cN FROM model_table`. `key_column` is excluded from `mappings`, as is `key_field`.
 - `mappings`: 1..500 entries. Each `model_column` and `destination_field` may appear once. Names must be valid identifiers. `destination_field` cannot equal `key_field`.

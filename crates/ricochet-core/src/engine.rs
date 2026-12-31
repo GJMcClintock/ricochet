@@ -1,7 +1,8 @@
 use crate::config::Cipher;
 use crate::connectors::{
-    self, snowflake::SnowflakeConfig, snowflake::SnowflakeSource, AuditRecord, AuditRun,
-    ConnectorError, Destination, RecordOutcome, WriteAction, WriteActionKind,
+    self, postgres::PostgresConfig, postgres::PostgresSource, snowflake::SnowflakeConfig,
+    snowflake::SnowflakeSource, AuditRecord, AuditRun, ConnectorError, Destination, RecordOutcome,
+    WriteAction, WriteActionKind,
 };
 use crate::models::*;
 use chrono::{DateTime, Utc};
@@ -433,7 +434,7 @@ impl Engine {
             rows_failed: summary.rows_failed,
             error: None,
         };
-        self.write_snowflake_audit(&summary.sync, &summary.source_conn, &audit, &summary.logs)
+        self.write_audit(&summary.sync, &summary.source_conn, &audit, &summary.logs)
             .await;
         crate::notifications::notify_run(
             &self.pool,
@@ -492,7 +493,7 @@ impl Engine {
         .execute(&self.pool)
         .await?;
 
-        // Mirror failed runs to Snowflake as well, when the sync can still be loaded.
+        // Mirror failed runs to the warehouse source as well, when the sync can still be loaded.
         let Ok(sync) = load_sync(&self.pool, workspace_id, sync_id).await else {
             return Ok(());
         };
@@ -519,8 +520,7 @@ impl Engine {
                 rows_failed: run.rows_failed,
                 error: Some(message.clone()),
             };
-            self.write_snowflake_audit(&sync, &source_conn, &audit, &[])
-                .await;
+            self.write_audit(&sync, &source_conn, &audit, &[]).await;
         }
         crate::notifications::notify_run(
             &self.pool,
@@ -548,19 +548,22 @@ impl Engine {
         Ok(())
     }
 
-    async fn write_snowflake_audit(
+    async fn write_audit(
         &self,
         sync: &Sync,
         source_conn: &ConnectionRow,
         audit: &AuditRun,
         logs: &[LogDraft],
     ) {
-        if !sync.logging_enabled || source_conn.kind != ConnectionKind::Snowflake {
+        if !sync.logging_enabled
+            || !matches!(
+                source_conn.kind,
+                ConnectionKind::Snowflake | ConnectionKind::Postgres
+            )
+        {
             return;
         }
         let result: Result<(), ConnectorError> = async {
-            let cfg: SnowflakeConfig = connectors::decrypt_config(&self.cipher, source_conn)?;
-            let snowflake = SnowflakeSource::new(cfg, self.http.clone())?;
             let records: Vec<AuditRecord> = logs
                 .iter()
                 .map(|l| AuditRecord {
@@ -578,12 +581,26 @@ impl Engine {
                     occurred_at: Utc::now(),
                 })
                 .collect();
-            snowflake.write_audit(audit, &records).await
+            match source_conn.kind {
+                ConnectionKind::Snowflake => {
+                    let cfg: SnowflakeConfig =
+                        connectors::decrypt_config(&self.cipher, source_conn)?;
+                    SnowflakeSource::new(cfg, self.http.clone())?
+                        .write_audit(audit, &records)
+                        .await
+                }
+                ConnectionKind::Postgres => {
+                    let cfg: PostgresConfig =
+                        connectors::decrypt_config(&self.cipher, source_conn)?;
+                    PostgresSource::new(cfg)?.write_audit(audit, &records).await
+                }
+                _ => Ok(()),
+            }
         }
         .await;
         if let Err(err) = result {
             let message: String = err.0.chars().take(2000).collect();
-            tracing::warn!(run_id = %audit.run_id, error = %message, "Snowflake audit logging failed");
+            tracing::warn!(run_id = %audit.run_id, error = %message, "warehouse audit logging failed");
             let _ = sqlx::query("UPDATE sync_runs SET logging_error = $1 WHERE id = $2")
                 .bind(&message)
                 .bind(audit.run_id)
