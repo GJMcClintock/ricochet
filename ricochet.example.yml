@@ -1,0 +1,80 @@
+# Copy to ricochet.yml, commit it, and apply with:
+#   RICOCHET_API_TOKEN=... RICOCHET_API_URL=https://ricochet.example.com \
+#   ricochet apply --file ricochet.yml --dry-run
+#
+# Secrets use ${ENV_VAR} references and are expanded by the CLI/CI process, never stored in git.
+version: 1
+
+connections:
+  - name: warehouse
+    kind: snowflake
+    config:
+      account: ${SNOWFLAKE_ACCOUNT}
+      user: ${SNOWFLAKE_USER}
+      private_key_pem: "${SNOWFLAKE_PRIVATE_KEY}"
+      warehouse: ${SNOWFLAKE_WAREHOUSE}
+      database: ANALYTICS
+      schema: MART
+
+  - name: crm
+    kind: salesforce
+    config:
+      login_url: https://login.salesforce.com
+      client_id: ${SALESFORCE_CLIENT_ID}
+      client_secret: ${SALESFORCE_CLIENT_SECRET}
+      api_version: "63.0"
+
+syncs:
+  - name: accounts
+    source: warehouse
+    destination: crm
+    raw_table: RAW.ACCOUNTS
+    model_table: MART.ACCOUNTS_MODEL
+    destination_object: Account
+    key_column: account_key
+    key_field: External_Id__c
+    sync_mode: upsert
+    delete_behavior: delete
+    initial_sync_mode: hash_diff
+    schedule_cron: "0 6 * * 1-5"
+    batch_size: 200
+    parallelism: 4
+    logging_enabled: true
+    enabled: true
+    mappings:
+      - raw_column: acct_name
+        model_column: account_name
+        destination_field: Name
+      - raw_column: zip
+        model_column: billing_postal_code
+        destination_field: BillingPostalCode
+      - raw_column: annual_rev
+        model_column: annual_revenue
+        destination_field: AnnualRevenue
+
+# Notifications are optional. Remove the examples you do not use: every ${VAR}
+# referenced by the file must be set in the environment or apply fails.
+notifications:
+  - name: ops-slack
+    kind: slack
+    config:
+      webhook_url: ${SLACK_WEBHOOK_URL}
+    events: [failed, partial]   # default: failed, partial (success is optional)
+    enabled: true
+
+  - name: ops-teams
+    kind: teams
+    config:
+      webhook_url: ${TEAMS_WORKFLOW_URL}
+    events: [failed, partial]
+
+  - name: ops-email
+    kind: email
+    config:
+      host: ${SMTP_HOST}
+      port: 587
+      username: ${SMTP_USERNAME}   # username/password are optional together
+      password: ${SMTP_PASSWORD}
+      from: ${SMTP_FROM}
+      to: ["${SMTP_TO}"]
+      tls: starttls                # starttls (default) | implicit

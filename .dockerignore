@@ -1,0 +1,12 @@
+target
+.git
+.gitignore
+.gitattributes
+.env
+.env.*
+!.env.example
+.DS_Store
+*.log
+docs
+brand/social-card.svg
+README.md

@@ -1,0 +1,172 @@
+/* Ricochet Design Tokens
+ * Usage: link directly in HTML before component styles.
+ * Light mode is default; dark mode follows OS preference or [data-theme="dark"].
+ */
+
+:root {
+  color-scheme: light dark;
+
+  /* Colors — Light (default) */
+  --rc-bg-canvas: #f7f6f2;
+  --rc-bg-surface: #ffffff;
+  --rc-bg-subtle: #eceae3;
+  --rc-border: #d8d5cc;
+  --rc-border-strong: #b7b3a8;
+
+  --rc-ink-primary: #141619;
+  --rc-ink-secondary: #4a4f57;
+  --rc-ink-muted: #5f6670;
+
+  --rc-accent: #c63816;
+  --rc-accent-hover: #a82e11;
+  --rc-accent-subtle: #fae8e3;
+  --rc-accent-ink: #ffffff;
+
+  --rc-secondary: #0e6975;
+  --rc-secondary-subtle: #e3f1f3;
+
+  --rc-success: #147347;
+  --rc-success-subtle: #e3f3eb;
+  --rc-warning: #995800;
+  --rc-warning-subtle: #f8efe0;
+  --rc-danger: #be2626;
+  --rc-danger-subtle: #fbe7e7;
+
+  --rc-focus-ring: #c63816;
+
+  /* Typography */
+  --rc-font-sans: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --rc-font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --rc-text-xs: 0.75rem;    /* 12px */
+  --rc-text-sm: 0.875rem;   /* 14px */
+  --rc-text-base: 1rem;     /* 16px */
+  --rc-text-lg: 1.125rem;   /* 18px */
+  --rc-text-xl: 1.375rem;   /* 22px */
+  --rc-text-2xl: 1.75rem;   /* 28px */
+  --rc-text-3xl: 2.25rem;   /* 36px */
+
+  --rc-leading-tight: 1.2;
+  --rc-leading-snug: 1.35;
+  --rc-leading-normal: 1.5;
+
+  --rc-weight-regular: 400;
+  --rc-weight-medium: 500;
+  --rc-weight-semibold: 600;
+
+  --rc-tracking-tight: -0.025em;
+  --rc-tracking-normal: 0;
+  --rc-tracking-wide: 0.05em;
+
+  /* Spacing (4px base unit) */
+  --rc-space-1: 0.25rem;  /* 4px */
+  --rc-space-2: 0.5rem;   /* 8px */
+  --rc-space-3: 0.75rem;  /* 12px */
+  --rc-space-4: 1rem;     /* 16px */
+  --rc-space-5: 1.25rem;  /* 20px */
+  --rc-space-6: 1.5rem;   /* 24px */
+  --rc-space-8: 2rem;     /* 32px */
+  --rc-space-10: 2.5rem;  /* 40px */
+  --rc-space-12: 3rem;    /* 48px */
+  --rc-space-16: 4rem;    /* 64px */
+
+  /* Radii (crisp, industrial corners) */
+  --rc-radius-none: 0px;
+  --rc-radius-sm: 2px;
+  --rc-radius-md: 4px;
+  --rc-radius-lg: 6px;
+  --rc-radius-full: 9999px;
+
+  /* Shadows (hairline-first; keep elevation minimal) */
+  --rc-shadow-xs: 0 1px 2px rgba(20, 22, 25, 0.06);
+  --rc-shadow-sm: 0 2px 6px rgba(20, 22, 25, 0.08);
+  --rc-shadow-md: 0 6px 16px rgba(20, 22, 25, 0.10);
+
+  /* Motion (snappy, deliberate deflection — no springy bounce) */
+  --rc-duration-fast: 100ms;
+  --rc-duration-base: 160ms;
+  --rc-duration-slow: 240ms;
+  --rc-ease-deflect: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --rc-bg-canvas: #0f1114;
+    --rc-bg-surface: #171a1f;
+    --rc-bg-subtle: #20242b;
+    --rc-border: #2c323b;
+    --rc-border-strong: #414956;
+
+    --rc-ink-primary: #f2f1ec;
+    --rc-ink-secondary: #a8aeb8;
+    --rc-ink-muted: #828a96;
+
+    --rc-accent: #f05a35;
+    --rc-accent-hover: #ff714e;
+    --rc-accent-subtle: #331c16;
+    --rc-accent-ink: #141619;
+
+    --rc-secondary: #3bb5c5;
+    --rc-secondary-subtle: #142b2f;
+
+    --rc-success: #36c97e;
+    --rc-success-subtle: #122b1e;
+    --rc-warning: #efa932;
+    --rc-warning-subtle: #2e2310;
+    --rc-danger: #f26464;
+    --rc-danger-subtle: #321818;
+
+    --rc-focus-ring: #f05a35;
+
+    --rc-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.35);
+    --rc-shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.45);
+    --rc-shadow-md: 0 8px 20px rgba(0, 0, 0, 0.55);
+  }
+}
+
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  --rc-bg-canvas: #0f1114;
+  --rc-bg-surface: #171a1f;
+  --rc-bg-subtle: #20242b;
+  --rc-border: #2c323b;
+  --rc-border-strong: #414956;
+
+  --rc-ink-primary: #f2f1ec;
+  --rc-ink-secondary: #a8aeb8;
+  --rc-ink-muted: #828a96;
+
+  --rc-accent: #f05a35;
+  --rc-accent-hover: #ff714e;
+  --rc-accent-subtle: #331c16;
+  --rc-accent-ink: #141619;
+
+  --rc-secondary: #3bb5c5;
+  --rc-secondary-subtle: #142b2f;
+
+  --rc-success: #36c97e;
+  --rc-success-subtle: #122b1e;
+  --rc-warning: #efa932;
+  --rc-warning-subtle: #2e2310;
+  --rc-danger: #f26464;
+  --rc-danger-subtle: #321818;
+
+  --rc-focus-ring: #f05a35;
+
+  --rc-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --rc-shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.45);
+  --rc-shadow-md: 0 8px 20px rgba(0, 0, 0, 0.55);
+}
+
+[data-theme='light'] {
+  color-scheme: light;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --rc-duration-fast: 0ms;
+    --rc-duration-base: 0ms;
+    --rc-duration-slow: 0ms;
+  }
+}

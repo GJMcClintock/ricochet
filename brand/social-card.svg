@@ -1,0 +1,123 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" width="1200" height="630" role="img" aria-labelledby="ricochet-card-title ricochet-card-desc">
+  <title id="ricochet-card-title">Ricochet — Open-source reverse ETL</title>
+  <desc id="ricochet-card-desc">Open-source reverse ETL for deterministic warehouse-to-app syncs. Snowflake to Salesforce first.</desc>
+
+  <!-- Base drafting-paper canvas -->
+  <rect width="1200" height="630" fill="#F7F6F2" />
+
+  <!-- Subtle technical coordinate grid (right half) -->
+  <g stroke="#E4E1D8" stroke-width="1">
+    <line x1="660" y1="0" x2="660" y2="630" />
+    <line x1="750" y1="0" x2="750" y2="630" />
+    <line x1="840" y1="0" x2="840" y2="630" />
+    <line x1="930" y1="0" x2="930" y2="630" />
+    <line x1="1020" y1="0" x2="1020" y2="630" />
+    <line x1="1110" y1="0" x2="1110" y2="630" />
+    <line x1="660" y1="90" x2="1200" y2="90" />
+    <line x1="660" y1="180" x2="1200" y2="180" />
+    <line x1="660" y1="270" x2="1200" y2="270" />
+    <line x1="660" y1="360" x2="1200" y2="360" />
+    <line x1="660" y1="450" x2="1200" y2="450" />
+    <line x1="660" y1="540" x2="1200" y2="540" />
+  </g>
+
+  <!-- Architectural border frame -->
+  <rect x="28" y="28" width="1144" height="574" fill="none" stroke="#D8D5CC" stroke-width="1.5" />
+
+  <!-- Precision deflection background diagram (right panel) -->
+  <g transform="translate(750, 96)">
+    <!-- Guide axes -->
+    <line x1="180" y1="0" x2="180" y2="290" stroke="#D8D5CC" stroke-width="1.5" stroke-dasharray="6 6" />
+    <!-- Secondary trace (source stream) -->
+    <path d="M18 36 L180 198 L334 44" fill="none" stroke="#0E6975" stroke-width="2" opacity="0.35" />
+    <!-- Primary deflection ray -->
+    <path d="M18 76 L180 238 L334 84" fill="none" stroke="#141619" stroke-width="10" stroke-linecap="butt" stroke-linejoin="miter" />
+    <!-- Exit arrowhead -->
+    <path d="M276 76 L342 76 L342 142" fill="none" stroke="#141619" stroke-width="10" stroke-linecap="square" stroke-linejoin="miter" />
+    <!-- Vermilion deflector datum -->
+    <rect x="52" y="282" width="256" height="12" fill="#C63816" />
+    <!-- Degree callout -->
+    <text x="192" y="268" fill="#5F6670" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="14" font-weight="500">90° DEFLECT</text>
+  </g>
+
+  <!-- Top-left: primary mark + open-source badge -->
+  <g transform="translate(72, 76)">
+    <g transform="scale(1.5)">
+      <path d="M5.5 7.5 L16 18 L26 8" fill="none" stroke="#141619" stroke-width="3.2" stroke-linecap="butt" stroke-linejoin="miter" />
+      <path d="M19.5 7.5 L26.5 7.5 L26.5 14.5" fill="none" stroke="#141619" stroke-width="3.2" stroke-linecap="square" stroke-linejoin="miter" />
+      <rect x="5.5" y="23" width="21" height="3.2" fill="#C63816" />
+    </g>
+    <rect x="68" y="10" width="166" height="28" rx="3" fill="#ECEAE3" stroke="#D8D5CC" stroke-width="1" />
+    <text x="82" y="29" fill="#4A4F57" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="500" letter-spacing="0.06em">OPEN-SOURCE</text>
+  </g>
+
+  <!-- Main wordmark and descriptor -->
+  <text
+    x="72"
+    y="252"
+    fill="#141619"
+    font-family="'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"
+    font-size="88"
+    font-weight="600"
+    letter-spacing="-0.03em"
+  >Ricochet</text>
+
+  <text
+    x="74"
+    y="314"
+    fill="#4A4F57"
+    font-family="'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"
+    font-size="27"
+    font-weight="400"
+  >Open-source reverse ETL for deterministic</text>
+  <text
+    x="74"
+    y="352"
+    fill="#4A4F57"
+    font-family="'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"
+    font-size="27"
+    font-weight="400"
+  >warehouse-to-app syncs.</text>
+
+  <!-- Route pill: Snowflake -> Salesforce -->
+  <g transform="translate(74, 404)">
+    <rect x="0" y="0" width="332" height="44" rx="4" fill="#FFFFFF" stroke="#D8D5CC" stroke-width="1.5" />
+    <circle cx="22" cy="22" r="5" fill="#0E6975" />
+    <text x="38" y="27" fill="#141619" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600">SNOWFLAKE</text>
+    <text x="150" y="27" fill="#C63816" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" font-weight="600">-&gt;</text>
+    <circle cx="192" cy="22" r="5" fill="#C63816" />
+    <text x="208" y="27" fill="#141619" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600">SALESFORCE</text>
+  </g>
+
+  <!-- Bottom divider -->
+  <line x1="72" y1="504" x2="1128" y2="504" stroke="#D8D5CC" stroke-width="1" />
+
+  <!-- Bottom-left: positioning label -->
+  <text
+    x="74"
+    y="550"
+    fill="#5F6670"
+    font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace"
+    font-size="14"
+    font-weight="500"
+    letter-spacing="0.04em"
+  >REVERSE ETL // DIFF-FIRST // SELF-HOSTABLE</text>
+
+  <!-- Bottom-right: Brand palette swatches -->
+  <g transform="translate(658, 526)" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" fill="#5F6670">
+    <rect x="0" y="0" width="24" height="24" rx="2" fill="#141619" />
+    <text x="32" y="16">#141619</text>
+
+    <rect x="98" y="0" width="24" height="24" rx="2" fill="#F7F6F2" stroke="#D8D5CC" stroke-width="1" />
+    <text x="130" y="16">#F7F6F2</text>
+
+    <rect x="196" y="0" width="24" height="24" rx="2" fill="#C63816" />
+    <text x="228" y="16">#C63816</text>
+
+    <rect x="294" y="0" width="24" height="24" rx="2" fill="#0E6975" />
+    <text x="326" y="16">#0E6975</text>
+
+    <rect x="392" y="0" width="24" height="24" rx="2" fill="#147347" />
+    <text x="424" y="16">#147347</text>
+  </g>
+</svg>

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-labelledby="ricochet-mark-title">
+  <title id="ricochet-mark-title">Ricochet</title>
+  <!-- 90-degree precision deflection ray -->
+  <path d="M5.5 7.5 L16 18 L26 8" fill="none" stroke="#141619" stroke-width="3.2" stroke-linecap="butt" stroke-linejoin="miter" />
+  <!-- Exit directional arrowhead -->
+  <path d="M19.5 7.5 L26.5 7.5 L26.5 14.5" fill="none" stroke="#141619" stroke-width="3.2" stroke-linecap="square" stroke-linejoin="miter" />
+  <!-- Signal vermilion deflector datum -->
+  <rect x="5.5" y="23" width="21" height="3.2" fill="#C63816" />
+</svg>
