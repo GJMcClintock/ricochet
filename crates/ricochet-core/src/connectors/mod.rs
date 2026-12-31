@@ -1,6 +1,7 @@
 pub mod bigquery;
 pub mod clickhouse;
 pub mod databricks;
+pub mod dbt_stats;
 pub mod demo;
 #[cfg(feature = "duckdb")]
 pub mod duckdb;
@@ -8,6 +9,8 @@ pub mod postgres;
 pub mod redshift;
 pub mod salesforce;
 pub mod snowflake;
+
+pub use dbt_stats::{write_dbt_stats, DbtStatsPayload};
 
 use crate::config::Cipher;
 use crate::models::{ConnectionKind, ConnectionRow};
@@ -428,7 +431,7 @@ pub async fn build_destination(
     }
 }
 
-fn kind_label(kind: ConnectionKind) -> &'static str {
+pub(crate) fn kind_label(kind: ConnectionKind) -> &'static str {
     match kind {
         ConnectionKind::Snowflake => "Snowflake",
         ConnectionKind::Postgres => "Postgres",

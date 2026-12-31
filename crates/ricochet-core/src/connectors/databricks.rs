@@ -501,10 +501,134 @@ impl DatabricksSource {
         Ok(())
     }
 
+    /// Create and populate the three Databricks dbt stats tables in the configured catalog/schema.
+    pub async fn write_dbt_stats(
+        &self,
+        payload: &super::dbt_stats::DbtStatsPayload,
+    ) -> Result<(), ConnectorError> {
+        let stats = super::dbt_stats::normalize(payload);
+        for (table, ddl) in [
+            ("RICOCHET_DBT_RUNS", DBT_RUNS_DDL),
+            ("RICOCHET_DBT_NODE_RUNS", DBT_NODE_RUNS_DDL),
+            ("RICOCHET_DBT_LOGS", DBT_LOGS_DDL),
+        ] {
+            let sql = ddl.replace("{table}", &self.qualified(&self.schema, table));
+            self.execute(&sql).await?;
+        }
+        let run = &stats.run;
+        let run_sql = format!(
+            "INSERT INTO {} (JOB_ID, WORKSPACE_ID, PROJECT_NAME, STATUS, EXIT_CODE, DURATION_MS, \
+             RUN_DURATION_MS, NODE_COUNT, FAILED_NODES, CREATED_AT) \
+             VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, TIMESTAMP {})",
+            self.qualified(&self.schema, "RICOCHET_DBT_RUNS"),
+            db_literal(&run.job_id),
+            db_literal(&run.workspace_id),
+            db_opt_literal(run.project_name.as_deref()),
+            db_literal(&run.status),
+            db_opt_i64(run.exit_code),
+            run.duration_ms,
+            run.run_duration_ms,
+            run.node_count,
+            run.failed_nodes,
+            db_literal(&run.created_at.to_rfc3339()),
+        );
+        self.execute(&run_sql).await?;
+
+        for chunk in stats.nodes.chunks(50) {
+            let rows: Vec<String> = chunk
+                .iter()
+                .map(|node| {
+                    format!(
+                        "({}, {}, {}, {}, {}, {}, {}, {}, TIMESTAMP {})",
+                        db_literal(&node.job_id),
+                        db_literal(&node.workspace_id),
+                        db_literal(&node.node_id),
+                        db_literal(&node.status),
+                        node.runtime_seconds,
+                        db_opt_literal(node.thread.as_deref()),
+                        db_opt_i64(node.rows_affected),
+                        db_opt_literal(node.error.as_deref()),
+                        db_literal(&node.created_at.to_rfc3339()),
+                    )
+                })
+                .collect();
+            let sql = format!(
+                "INSERT INTO {} (JOB_ID, WORKSPACE_ID, NODE_ID, STATUS, RUNTIME_SECONDS, THREAD, \
+                 ROWS_AFFECTED, ERROR, CREATED_AT) VALUES {}",
+                self.qualified(&self.schema, "RICOCHET_DBT_NODE_RUNS"),
+                rows.join(", ")
+            );
+            self.execute(&sql).await?;
+        }
+
+        for chunk in stats.logs.chunks(5) {
+            let rows: Vec<String> = chunk
+                .iter()
+                .map(|log| {
+                    format!(
+                        "({}, {}, {}, {}, TIMESTAMP {})",
+                        db_literal(&log.job_id),
+                        db_literal(&log.workspace_id),
+                        db_literal(log.stream),
+                        db_literal(&log.content),
+                        db_literal(&log.created_at.to_rfc3339()),
+                    )
+                })
+                .collect();
+            let sql = format!(
+                "INSERT INTO {} (JOB_ID, WORKSPACE_ID, STREAM, CONTENT, CREATED_AT) VALUES {}",
+                self.qualified(&self.schema, "RICOCHET_DBT_LOGS"),
+                rows.join(", ")
+            );
+            self.execute(&sql).await?;
+        }
+        Ok(())
+    }
+
     pub async fn query_json(&self, sql: &str) -> Result<Vec<Map<String, Value>>, ConnectorError> {
         let result = self.execute(sql).await?;
         Ok(rows_to_objects(&result.columns, &result.rows))
     }
+}
+
+const DBT_RUNS_DDL: &str = "CREATE TABLE IF NOT EXISTS {table} (\
+    JOB_ID STRING NOT NULL, WORKSPACE_ID STRING, PROJECT_NAME STRING, STATUS STRING, \
+    EXIT_CODE BIGINT, DURATION_MS BIGINT, RUN_DURATION_MS BIGINT, NODE_COUNT BIGINT, \
+    FAILED_NODES BIGINT, CREATED_AT TIMESTAMP) USING DELTA";
+const DBT_NODE_RUNS_DDL: &str = "CREATE TABLE IF NOT EXISTS {table} (\
+    JOB_ID STRING NOT NULL, WORKSPACE_ID STRING, NODE_ID STRING, STATUS STRING, \
+    RUNTIME_SECONDS DOUBLE, THREAD STRING, ROWS_AFFECTED BIGINT, ERROR STRING, \
+    CREATED_AT TIMESTAMP) USING DELTA";
+const DBT_LOGS_DDL: &str = "CREATE TABLE IF NOT EXISTS {table} (\
+    JOB_ID STRING NOT NULL, WORKSPACE_ID STRING, STREAM STRING, CONTENT STRING, \
+    CREATED_AT TIMESTAMP) USING DELTA";
+
+fn db_literal(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('\'');
+    for c in value.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\'' => out.push_str("\\'"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('\'');
+    out
+}
+
+fn db_opt_literal(value: Option<&str>) -> String {
+    value.map(db_literal).unwrap_or_else(|| "NULL".into())
+}
+
+fn db_opt_i64(value: Option<i64>) -> String {
+    value
+        .map(|v| v.to_string())
+        .unwrap_or_else(|| "NULL".into())
 }
 
 const AUDIT_RUNS_DDL: &str = "CREATE TABLE IF NOT EXISTS {table} (\

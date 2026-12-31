@@ -1,6 +1,9 @@
 use chrono::{TimeZone, Utc};
+use ricochet::config::Cipher;
+use ricochet::connectors::dbt_stats::{write_dbt_stats, DbtStatsPayload};
 use ricochet::connectors::postgres::{PostgresConfig, PostgresSource};
 use ricochet::connectors::{AuditRecord, AuditRun, Source};
+use ricochet::models::{ConnectionKind, ConnectionRow};
 use serde_json::{json, Value};
 use sqlx::postgres::PgConnectOptions;
 use sqlx::PgPool;
@@ -292,6 +295,244 @@ async fn postgres_source_reads_rows_columns_and_writes_audit() {
     assert_eq!(run_count, 2);
 
     drop(source);
+    pool.close().await;
+    let _ = sqlx::query(&format!(
+        "DROP DATABASE IF EXISTS \"{db_name}\" WITH (FORCE)"
+    ))
+    .execute(&admin)
+    .await;
+    admin.close().await;
+}
+
+#[tokio::test]
+async fn postgres_dbt_stats_writer_qualifies_schema_and_normalizes() {
+    std::env::set_var("RICOCHET_ALLOW_LOOPBACK_CONNECTORS", "1");
+    let admin_url = std::env::var("TEST_DATABASE_URL")
+        .unwrap_or_else(|_| "postgres://localhost/postgres".into());
+    let (base, _) = admin_url
+        .rsplit_once('/')
+        .expect("TEST_DATABASE_URL must include a database path");
+    let db_name = format!("ricochet_dbt_stats_{}", Uuid::new_v4().simple());
+    let admin = PgPool::connect(&admin_url)
+        .await
+        .expect("connect to Postgres admin database");
+    let opts = PgConnectOptions::from_str(&admin_url).expect("parse TEST_DATABASE_URL");
+    let host = opts.get_host().to_string();
+    let port = opts.get_port();
+    let user: String = sqlx::query_scalar("SELECT current_user")
+        .fetch_one(&admin)
+        .await
+        .expect("read current user");
+    let password = url_password(&admin_url).unwrap_or_else(|| "unused".into());
+    sqlx::query(&format!("CREATE DATABASE \"{db_name}\""))
+        .execute(&admin)
+        .await
+        .expect("create test database");
+    let pool = PgPool::connect(&format!("{base}/{db_name}"))
+        .await
+        .expect("connect test database");
+    sqlx::query("CREATE SCHEMA dbt_schema")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("CREATE TABLE dbt_schema.accounts (account_key TEXT, account_name TEXT)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO dbt_schema.accounts VALUES ('A1', 'Northwind')")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let workspace_id = Uuid::new_v4();
+    let cipher = Cipher::new([9u8; 32]);
+    let config = json!({
+        "host": host,
+        "port": port,
+        "database": db_name,
+        "schema": "dbt_schema",
+        "user": user,
+        "password": password,
+        "ssl_mode": "disable",
+    });
+    let encrypted = cipher
+        .encrypt(&workspace_id, &serde_json::to_vec(&config).unwrap())
+        .unwrap();
+    let connection = ConnectionRow {
+        id: Uuid::new_v4(),
+        workspace_id,
+        kind: ConnectionKind::Postgres,
+        name: "dbt warehouse".into(),
+        config: encrypted,
+        created_at: Utc::now(),
+    };
+    let job_id = Uuid::new_v4();
+    let payload = DbtStatsPayload {
+        job_id,
+        workspace_id,
+        project_name: Some("  analytics  ".into()),
+        run: json!({
+            "status": "error",
+            "exit_code": 1,
+            "duration_ms": 12000,
+            "run_duration_ms": 9000,
+        }),
+        nodes: vec![
+            json!({
+                "node_id": "model.a",
+                "status": "success",
+                "runtime_seconds": 1.5,
+                "thread": "Thread-1",
+                "rows_affected": 10
+            }),
+            json!({
+                "node_id": "model.b",
+                "status": "error",
+                "runtime_seconds": 2,
+                "thread": 2,
+                "error": "e".repeat(5000)
+            }),
+        ],
+        stdout: "hello\nworld".into(),
+        stderr: "warn line".into(),
+    };
+    let http = reqwest::Client::new();
+    write_dbt_stats(&connection, &cipher, &http, &payload)
+        .await
+        .expect("write Postgres dbt stats");
+
+    for table in [
+        "ricochet_dbt_runs",
+        "ricochet_dbt_node_runs",
+        "ricochet_dbt_logs",
+    ] {
+        let in_schema: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+            .bind(format!("dbt_schema.{table}"))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(in_schema, "dbt table missing from dbt_schema: {table}");
+        let in_public: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+            .bind(format!("public.{table}"))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(
+            !in_public,
+            "dbt table must not be created in public: {table}"
+        );
+    }
+
+    let (project_name, status, exit_code, node_count, failed_nodes): (
+        Option<String>,
+        String,
+        Option<i64>,
+        i64,
+        i64,
+    ) = sqlx::query_as(
+        "SELECT project_name, status, exit_code, node_count, failed_nodes \
+         FROM dbt_schema.RICOCHET_DBT_RUNS WHERE JOB_ID = $1",
+    )
+    .bind(job_id.to_string())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(project_name.as_deref(), Some("analytics"));
+    assert_eq!(status, "error");
+    assert_eq!(exit_code, Some(1));
+    assert_eq!(node_count, 2);
+    assert_eq!(failed_nodes, 1);
+
+    let node_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM dbt_schema.RICOCHET_DBT_NODE_RUNS WHERE JOB_ID = $1",
+    )
+    .bind(job_id.to_string())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(node_count, 2);
+    let (runtime, thread, rows_affected): (f64, Option<String>, Option<i64>) = sqlx::query_as(
+        "SELECT runtime_seconds, thread, rows_affected FROM dbt_schema.RICOCHET_DBT_NODE_RUNS \
+         WHERE NODE_ID = 'model.a'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(runtime, 1.5);
+    assert_eq!(thread.as_deref(), Some("Thread-1"));
+    assert_eq!(rows_affected, Some(10));
+    let (thread, error): (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT thread, error FROM dbt_schema.RICOCHET_DBT_NODE_RUNS WHERE NODE_ID = 'model.b'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(thread.as_deref(), Some("2"));
+    assert_eq!(error.as_ref().map(|e| e.chars().count()), Some(4000));
+
+    let logs: Vec<(String, String)> = sqlx::query_as(
+        "SELECT stream, content FROM dbt_schema.RICOCHET_DBT_LOGS WHERE JOB_ID = $1 ORDER BY stream DESC",
+    )
+    .bind(job_id.to_string())
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        logs,
+        vec![
+            ("stdout".into(), "hello\nworld".into()),
+            ("stderr".into(), "warn line".into())
+        ]
+    );
+
+    // Idempotent DDL on a second write with missing optional fields.
+    let minimal_job = Uuid::new_v4();
+    let minimal = DbtStatsPayload {
+        job_id: minimal_job,
+        workspace_id,
+        project_name: None,
+        run: json!({}),
+        nodes: vec![],
+        stdout: String::new(),
+        stderr: String::new(),
+    };
+    write_dbt_stats(&connection, &cipher, &http, &minimal)
+        .await
+        .expect("idempotent Postgres dbt stats DDL");
+    let (status, exit_code, node_count, failed_nodes): (String, Option<i64>, i64, i64) =
+        sqlx::query_as(
+            "SELECT status, exit_code, node_count, failed_nodes FROM dbt_schema.RICOCHET_DBT_RUNS \
+             WHERE JOB_ID = $1",
+        )
+        .bind(minimal_job.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "unknown");
+    assert_eq!(exit_code, None);
+    assert_eq!(node_count, 0);
+    assert_eq!(failed_nodes, 0);
+    let run_count: i64 = sqlx::query_scalar("SELECT count(*) FROM dbt_schema.RICOCHET_DBT_RUNS")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(run_count, 2);
+    let minimal_logs: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM dbt_schema.RICOCHET_DBT_LOGS WHERE JOB_ID = $1")
+            .bind(minimal_job.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(minimal_logs, 0);
+
+    // Source data is untouched.
+    let source_rows: Vec<(String, String)> =
+        sqlx::query_as("SELECT account_key, account_name FROM dbt_schema.accounts")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(source_rows, vec![("A1".into(), "Northwind".into())]);
+
     pool.close().await;
     let _ = sqlx::query(&format!(
         "DROP DATABASE IF EXISTS \"{db_name}\" WITH (FORCE)"

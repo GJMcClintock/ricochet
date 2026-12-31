@@ -162,6 +162,29 @@ WHERE l.RUN_ID = '<run-uuid>'
 ORDER BY l.RECORD_KEY;
 ```
 
+## dbt run stats and logs
+
+`ricochet_core::connectors::write_dbt_stats` (payload: `DbtStatsPayload`) writes dbt run/node stats and stdout/stderr into the same warehouse connection kinds: Snowflake, Postgres, Redshift, BigQuery, Databricks, ClickHouse, and feature-gated DuckDB. Cloud callers implement their `StatsSink` on top of this helper; open-source sync runs do not call it. The connection config is decrypted per kind and database/schema/catalog/dataset overrides already present in the config are honored. It writes only to the `RICOCHET_DBT_*` tables and never mutates source tables or returns secrets in errors.
+
+Three tables are created idempotently (`CREATE TABLE IF NOT EXISTS`) and inserted into:
+
+- `RICOCHET_DBT_RUNS`: `JOB_ID`, `WORKSPACE_ID`, `PROJECT_NAME`, `STATUS`, `EXIT_CODE`, `DURATION_MS`, `RUN_DURATION_MS`, `NODE_COUNT`, `FAILED_NODES`, `CREATED_AT`.
+- `RICOCHET_DBT_NODE_RUNS`: `JOB_ID`, `WORKSPACE_ID`, `NODE_ID`, `STATUS`, `RUNTIME_SECONDS`, `THREAD`, `ROWS_AFFECTED`, `ERROR`, `CREATED_AT`.
+- `RICOCHET_DBT_LOGS`: `JOB_ID`, `WORKSPACE_ID`, `STREAM` (`stdout` or `stderr`), `CONTENT`, `CREATED_AT`.
+
+Missing JSON fields default to null or 0 (`status` defaults to `unknown`, `node_count` to the node array length, `failed_nodes` to the count of failed/error nodes when not provided). Node errors are truncated to 4000 characters. Each stdout/stderr stream is capped at 2 MiB and split into chunks of at most 60,000 bytes on UTF-8 boundaries (one row per chunk, same `STREAM`), skipping empty streams. `CREATED_AT` is the write time in UTC.
+
+Dialect layouts mirror the audit tables: Snowflake uses `VARCHAR`/`NUMBER`/`FLOAT`/`TIMESTAMP_TZ` with qualified `DATABASE.SCHEMA` names and SQL API bindings; Postgres uses `TEXT`/`BIGINT`/`DOUBLE PRECISION`/`TIMESTAMPTZ` with schema-qualified tables; Redshift uses `VARCHAR`/`TIMESTAMPTZ` without JSONB; BigQuery uses `STRING`/`INT64`/`FLOAT64`/`TIMESTAMP` in `project.dataset`; Databricks uses `STRING`/`BIGINT`/`DOUBLE`/`TIMESTAMP` Delta tables in `catalog.schema`; ClickHouse uses `MergeTree` tables with `JSONEachRow` inserts in the configured database; DuckDB uses `VARCHAR`/`BIGINT`/`DOUBLE`/`TIMESTAMPTZ` in the configured schema (returns the disabled error when built without the `duckdb` feature).
+
+Example query (Snowflake):
+
+```sql
+SELECT n.NODE_ID, n.STATUS, n.RUNTIME_SECONDS, n.ROWS_AFFECTED, n.ERROR
+FROM RICOCHET_DBT_NODE_RUNS n
+WHERE n.JOB_ID = '<job-uuid>'
+ORDER BY n.RUNTIME_SECONDS DESC;
+```
+
 ## Troubleshooting
 
 - `sync_runs.logging_error` in Postgres has the target warehouse error for the failed mirror. The run's status and row counts are unaffected.

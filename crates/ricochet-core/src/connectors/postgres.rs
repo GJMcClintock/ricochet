@@ -322,7 +322,97 @@ impl PostgresSource {
         }
         Ok(())
     }
+
+    /// Create and populate the three Postgres dbt stats tables in the configured schema.
+    pub async fn write_dbt_stats(
+        &self,
+        payload: &super::dbt_stats::DbtStatsPayload,
+    ) -> Result<(), ConnectorError> {
+        let stats = super::dbt_stats::normalize(payload);
+        let schema = quote_identifier(&self.schema);
+        for (table, ddl) in [
+            ("RICOCHET_DBT_RUNS", DBT_RUNS_DDL),
+            ("RICOCHET_DBT_NODE_RUNS", DBT_NODE_RUNS_DDL),
+            ("RICOCHET_DBT_LOGS", DBT_LOGS_DDL),
+        ] {
+            sqlx::query(&ddl.replace("{table}", &format!("{schema}.{table}")))
+                .execute(&self.pool)
+                .await
+                .map_err(|e| pg_error("dbt stats DDL", e))?;
+        }
+        let run = &stats.run;
+        sqlx::query(&format!(
+            "INSERT INTO {schema}.RICOCHET_DBT_RUNS (JOB_ID, WORKSPACE_ID, PROJECT_NAME, STATUS, \
+             EXIT_CODE, DURATION_MS, RUN_DURATION_MS, NODE_COUNT, FAILED_NODES, CREATED_AT) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)"
+        ))
+        .bind(&run.job_id)
+        .bind(&run.workspace_id)
+        .bind(run.project_name.as_deref())
+        .bind(&run.status)
+        .bind(run.exit_code)
+        .bind(run.duration_ms)
+        .bind(run.run_duration_ms)
+        .bind(run.node_count)
+        .bind(run.failed_nodes)
+        .bind(run.created_at)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| pg_error("dbt run insert", e))?;
+
+        for chunk in stats.nodes.chunks(100) {
+            let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(format!(
+                "INSERT INTO {schema}.RICOCHET_DBT_NODE_RUNS (JOB_ID, WORKSPACE_ID, NODE_ID, STATUS, \
+                 RUNTIME_SECONDS, THREAD, ROWS_AFFECTED, ERROR, CREATED_AT) "
+            ));
+            qb.push_values(chunk, |mut b, node| {
+                b.push_bind(&node.job_id)
+                    .push_bind(&node.workspace_id)
+                    .push_bind(&node.node_id)
+                    .push_bind(&node.status)
+                    .push_bind(node.runtime_seconds)
+                    .push_bind(node.thread.as_deref())
+                    .push_bind(node.rows_affected)
+                    .push_bind(node.error.as_deref())
+                    .push_bind(node.created_at);
+            });
+            qb.build()
+                .execute(&self.pool)
+                .await
+                .map_err(|e| pg_error("dbt node insert", e))?;
+        }
+
+        for chunk in stats.logs.chunks(100) {
+            let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(format!(
+                "INSERT INTO {schema}.RICOCHET_DBT_LOGS (JOB_ID, WORKSPACE_ID, STREAM, CONTENT, CREATED_AT) "
+            ));
+            qb.push_values(chunk, |mut b, log| {
+                b.push_bind(&log.job_id)
+                    .push_bind(&log.workspace_id)
+                    .push_bind(log.stream)
+                    .push_bind(&log.content)
+                    .push_bind(log.created_at);
+            });
+            qb.build()
+                .execute(&self.pool)
+                .await
+                .map_err(|e| pg_error("dbt log insert", e))?;
+        }
+        Ok(())
+    }
 }
+
+const DBT_RUNS_DDL: &str = "CREATE TABLE IF NOT EXISTS {table} (\
+    JOB_ID TEXT NOT NULL, WORKSPACE_ID TEXT, PROJECT_NAME TEXT, STATUS TEXT, \
+    EXIT_CODE BIGINT, DURATION_MS BIGINT, RUN_DURATION_MS BIGINT, NODE_COUNT BIGINT, \
+    FAILED_NODES BIGINT, CREATED_AT TIMESTAMPTZ)";
+const DBT_NODE_RUNS_DDL: &str = "CREATE TABLE IF NOT EXISTS {table} (\
+    JOB_ID TEXT NOT NULL, WORKSPACE_ID TEXT, NODE_ID TEXT, STATUS TEXT, \
+    RUNTIME_SECONDS DOUBLE PRECISION, THREAD TEXT, ROWS_AFFECTED BIGINT, ERROR TEXT, \
+    CREATED_AT TIMESTAMPTZ)";
+const DBT_LOGS_DDL: &str = "CREATE TABLE IF NOT EXISTS {table} (\
+    JOB_ID TEXT NOT NULL, WORKSPACE_ID TEXT, STREAM TEXT, CONTENT TEXT, \
+    CREATED_AT TIMESTAMPTZ)";
 
 const AUDIT_DDL: [&str; 3] = [
     "CREATE TABLE IF NOT EXISTS {schema}.RICOCHET_SYNC_RUNS (\

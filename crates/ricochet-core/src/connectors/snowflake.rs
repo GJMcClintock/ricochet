@@ -81,11 +81,12 @@ impl SnowflakeConfig {
                 "Snowflake config: account must be an account identifier like org-account".into(),
             );
         }
-        if !crate::models::valid_identifier(self.database.trim()) {
-            return Err(
-                "Snowflake config: database must be a simple identifier (letters, digits, _, $)"
-                    .into(),
-            );
+        for (label, value) in [("database", &self.database), ("schema", &self.schema)] {
+            if !crate::models::valid_identifier(value.trim()) {
+                return Err(format!(
+                    "Snowflake config: {label} must be a simple identifier (letters, digits, _, $)"
+                ));
+            }
         }
         Ok(())
     }
@@ -486,7 +487,113 @@ impl SnowflakeSource {
         }
         Ok(())
     }
+
+    fn qualified(&self, table: &str) -> String {
+        format!("{}.{}.{}", self.database, self.schema, table)
+    }
+
+    /// Create and populate the three Snowflake dbt stats tables in the configured schema.
+    pub async fn write_dbt_stats(
+        &self,
+        payload: &super::dbt_stats::DbtStatsPayload,
+    ) -> Result<(), ConnectorError> {
+        let stats = super::dbt_stats::normalize(payload);
+        for (table, ddl) in [
+            ("RICOCHET_DBT_RUNS", DBT_RUNS_DDL),
+            ("RICOCHET_DBT_NODE_RUNS", DBT_NODE_RUNS_DDL),
+            ("RICOCHET_DBT_LOGS", DBT_LOGS_DDL),
+        ] {
+            self.execute(&ddl.replace("{table}", &self.qualified(table)), Vec::new())
+                .await?;
+        }
+        let run = &stats.run;
+        let sql = format!(
+            "INSERT INTO {} (JOB_ID, WORKSPACE_ID, PROJECT_NAME, STATUS, EXIT_CODE, DURATION_MS, \
+             RUN_DURATION_MS, NODE_COUNT, FAILED_NODES, CREATED_AT) \
+             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, TO_TIMESTAMP_TZ(?)",
+            self.qualified("RICOCHET_DBT_RUNS")
+        );
+        self.execute(
+            &sql,
+            vec![
+                Binding::text(run.job_id.clone()),
+                Binding::text(run.workspace_id.clone()),
+                run.project_name
+                    .clone()
+                    .map(Binding::text)
+                    .unwrap_or_else(Binding::null_text),
+                Binding::text(run.status.clone()),
+                Binding::fixed_opt_i64(run.exit_code),
+                Binding::fixed_i64(run.duration_ms),
+                Binding::fixed_i64(run.run_duration_ms),
+                Binding::fixed_i64(run.node_count),
+                Binding::fixed_i64(run.failed_nodes),
+                Binding::text(run.created_at.to_rfc3339()),
+            ],
+        )
+        .await?;
+        let node_sql = format!(
+            "INSERT INTO {} (JOB_ID, WORKSPACE_ID, NODE_ID, STATUS, RUNTIME_SECONDS, THREAD, \
+             ROWS_AFFECTED, ERROR, CREATED_AT) \
+             SELECT ?, ?, ?, ?, ?, ?, ?, ?, TO_TIMESTAMP_TZ(?)",
+            self.qualified("RICOCHET_DBT_NODE_RUNS")
+        );
+        for node in &stats.nodes {
+            self.execute(
+                &node_sql,
+                vec![
+                    Binding::text(node.job_id.clone()),
+                    Binding::text(node.workspace_id.clone()),
+                    Binding::text(node.node_id.clone()),
+                    Binding::text(node.status.clone()),
+                    Binding::real(node.runtime_seconds),
+                    node.thread
+                        .clone()
+                        .map(Binding::text)
+                        .unwrap_or_else(Binding::null_text),
+                    Binding::fixed_opt_i64(node.rows_affected),
+                    node.error
+                        .clone()
+                        .map(Binding::text)
+                        .unwrap_or_else(Binding::null_text),
+                    Binding::text(node.created_at.to_rfc3339()),
+                ],
+            )
+            .await?;
+        }
+        let log_sql = format!(
+            "INSERT INTO {} (JOB_ID, WORKSPACE_ID, STREAM, CONTENT, CREATED_AT) \
+             SELECT ?, ?, ?, ?, TO_TIMESTAMP_TZ(?)",
+            self.qualified("RICOCHET_DBT_LOGS")
+        );
+        for log in &stats.logs {
+            self.execute(
+                &log_sql,
+                vec![
+                    Binding::text(log.job_id.clone()),
+                    Binding::text(log.workspace_id.clone()),
+                    Binding::text(log.stream),
+                    Binding::text(log.content.clone()),
+                    Binding::text(log.created_at.to_rfc3339()),
+                ],
+            )
+            .await?;
+        }
+        Ok(())
+    }
 }
+
+const DBT_RUNS_DDL: &str = "CREATE TABLE IF NOT EXISTS {table} (\
+    JOB_ID VARCHAR NOT NULL, WORKSPACE_ID VARCHAR, PROJECT_NAME VARCHAR, STATUS VARCHAR, \
+    EXIT_CODE NUMBER, DURATION_MS NUMBER, RUN_DURATION_MS NUMBER, NODE_COUNT NUMBER, \
+    FAILED_NODES NUMBER, CREATED_AT TIMESTAMP_TZ)";
+const DBT_NODE_RUNS_DDL: &str = "CREATE TABLE IF NOT EXISTS {table} (\
+    JOB_ID VARCHAR NOT NULL, WORKSPACE_ID VARCHAR, NODE_ID VARCHAR, STATUS VARCHAR, \
+    RUNTIME_SECONDS FLOAT, THREAD VARCHAR, ROWS_AFFECTED NUMBER, ERROR VARCHAR, \
+    CREATED_AT TIMESTAMP_TZ)";
+const DBT_LOGS_DDL: &str = "CREATE TABLE IF NOT EXISTS {table} (\
+    JOB_ID VARCHAR NOT NULL, WORKSPACE_ID VARCHAR, STREAM VARCHAR, CONTENT VARCHAR, \
+    CREATED_AT TIMESTAMP_TZ)";
 
 const AUDIT_DDL: [&str; 3] = [
     "CREATE TABLE IF NOT EXISTS RICOCHET_SYNC_RUNS (\
@@ -511,9 +618,27 @@ impl Binding {
         }
     }
     fn fixed(value: i32) -> Self {
+        Self::fixed_i64(i64::from(value))
+    }
+    fn fixed_i64(value: i64) -> Self {
         // SQL API bindings represent all values as strings, even FIXED numbers.
         Self {
             kind: "FIXED",
+            value: Value::String(value.to_string()),
+        }
+    }
+    fn fixed_opt_i64(value: Option<i64>) -> Self {
+        match value {
+            Some(value) => Self::fixed_i64(value),
+            None => Self {
+                kind: "FIXED",
+                value: Value::Null,
+            },
+        }
+    }
+    fn real(value: f64) -> Self {
+        Self {
+            kind: "REAL",
             value: Value::String(value.to_string()),
         }
     }

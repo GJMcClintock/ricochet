@@ -369,10 +369,126 @@ impl ClickHouseSource {
         Ok(())
     }
 
+    /// Create and populate the three ClickHouse dbt stats tables in the configured database.
+    pub async fn write_dbt_stats(
+        &self,
+        payload: &super::dbt_stats::DbtStatsPayload,
+    ) -> Result<(), ConnectorError> {
+        let stats = super::dbt_stats::normalize(payload);
+        for (table, ddl) in [
+            ("RICOCHET_DBT_RUNS", DBT_RUNS_DDL),
+            ("RICOCHET_DBT_NODE_RUNS", DBT_NODE_RUNS_DDL),
+            ("RICOCHET_DBT_LOGS", DBT_LOGS_DDL),
+        ] {
+            let sql = ddl.replace("{table}", &self.qualified(&self.database, table));
+            self.execute(&sql).await?;
+        }
+        let run = &stats.run;
+        let run_row = json!({
+            "JOB_ID": run.job_id,
+            "WORKSPACE_ID": run.workspace_id,
+            "PROJECT_NAME": run.project_name,
+            "STATUS": run.status,
+            "EXIT_CODE": run.exit_code,
+            "DURATION_MS": run.duration_ms,
+            "RUN_DURATION_MS": run.run_duration_ms,
+            "NODE_COUNT": run.node_count,
+            "FAILED_NODES": run.failed_nodes,
+            "CREATED_AT": run.created_at.to_rfc3339(),
+        });
+        self.insert_json_each_row(
+            "RICOCHET_DBT_RUNS",
+            &[
+                "JOB_ID",
+                "WORKSPACE_ID",
+                "PROJECT_NAME",
+                "STATUS",
+                "EXIT_CODE",
+                "DURATION_MS",
+                "RUN_DURATION_MS",
+                "NODE_COUNT",
+                "FAILED_NODES",
+                "CREATED_AT",
+            ],
+            &[run_row],
+        )
+        .await?;
+
+        let node_rows: Vec<Value> = stats
+            .nodes
+            .iter()
+            .map(|node| {
+                json!({
+                    "JOB_ID": node.job_id,
+                    "WORKSPACE_ID": node.workspace_id,
+                    "NODE_ID": node.node_id,
+                    "STATUS": node.status,
+                    "RUNTIME_SECONDS": node.runtime_seconds,
+                    "THREAD": node.thread,
+                    "ROWS_AFFECTED": node.rows_affected,
+                    "ERROR": node.error,
+                    "CREATED_AT": node.created_at.to_rfc3339(),
+                })
+            })
+            .collect();
+        self.insert_json_each_row(
+            "RICOCHET_DBT_NODE_RUNS",
+            &[
+                "JOB_ID",
+                "WORKSPACE_ID",
+                "NODE_ID",
+                "STATUS",
+                "RUNTIME_SECONDS",
+                "THREAD",
+                "ROWS_AFFECTED",
+                "ERROR",
+                "CREATED_AT",
+            ],
+            &node_rows,
+        )
+        .await?;
+
+        let log_rows: Vec<Value> = stats
+            .logs
+            .iter()
+            .map(|log| {
+                json!({
+                    "JOB_ID": log.job_id,
+                    "WORKSPACE_ID": log.workspace_id,
+                    "STREAM": log.stream,
+                    "CONTENT": log.content,
+                    "CREATED_AT": log.created_at.to_rfc3339(),
+                })
+            })
+            .collect();
+        for chunk in log_rows.chunks(10) {
+            self.insert_json_each_row(
+                "RICOCHET_DBT_LOGS",
+                &["JOB_ID", "WORKSPACE_ID", "STREAM", "CONTENT", "CREATED_AT"],
+                chunk,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
     pub async fn query_json(&self, sql: &str) -> Result<Vec<Map<String, Value>>, ConnectorError> {
         self.query_json_rows(sql).await
     }
 }
+
+const DBT_RUNS_DDL: &str = "CREATE TABLE IF NOT EXISTS {table} (\
+    \"JOB_ID\" String, \"WORKSPACE_ID\" String, \"PROJECT_NAME\" Nullable(String), \
+    \"STATUS\" String, \"EXIT_CODE\" Nullable(Int64), \"DURATION_MS\" Int64, \
+    \"RUN_DURATION_MS\" Int64, \"NODE_COUNT\" Int64, \"FAILED_NODES\" Int64, \
+    \"CREATED_AT\" String) ENGINE=MergeTree ORDER BY tuple()";
+const DBT_NODE_RUNS_DDL: &str = "CREATE TABLE IF NOT EXISTS {table} (\
+    \"JOB_ID\" String, \"WORKSPACE_ID\" String, \"NODE_ID\" String, \"STATUS\" String, \
+    \"RUNTIME_SECONDS\" Float64, \"THREAD\" Nullable(String), \"ROWS_AFFECTED\" Nullable(Int64), \
+    \"ERROR\" Nullable(String), \"CREATED_AT\" String) ENGINE=MergeTree ORDER BY tuple()";
+const DBT_LOGS_DDL: &str = "CREATE TABLE IF NOT EXISTS {table} (\
+    \"JOB_ID\" String, \"WORKSPACE_ID\" String, \"STREAM\" String, \"CONTENT\" String, \
+    \"CREATED_AT\" String) ENGINE=MergeTree ORDER BY tuple()";
 
 const AUDIT_RUNS_DDL: &str = "CREATE TABLE IF NOT EXISTS {table} (\
     \"RUN_ID\" String NOT NULL, \"WORKSPACE_ID\" String, \"SYNC_ID\" String, \"SYNC_NAME\" String, \

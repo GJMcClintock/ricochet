@@ -73,6 +73,7 @@ Do **not** set `RICOCHET_API_TOKEN` on a hosted multi-tenant deployment. It is a
 - `GET /healthz` and `GET /api/health` are unauthenticated and return `{"status":"ok","service":"ricochet","version":"..."}`. They do not check the database; use them for liveness and a Postgres check for readiness.
 - Set `RUST_LOG` (default `ricochet=info,tower_http=info`) and ship stdout/stderr logs.
 - Per-run history, per-record logs, and warehouse audit mirroring are available in-product. `sync_runs.logging_error` records non-fatal audit failures with the target connection name.
+- Cloud can write hosted dbt run/node stats and stdout/stderr logs through the public `ricochet_core::connectors::write_dbt_stats` helper (Snowflake, Postgres, Redshift, BigQuery, Databricks, ClickHouse, and DuckDB when the feature is enabled). It creates idempotent `RICOCHET_DBT_RUNS`, `RICOCHET_DBT_NODE_RUNS`, and `RICOCHET_DBT_LOGS` tables in the connection's configured namespace, caps streams at 2 MiB and errors at 4000 chars, and is best-effort: callers decide how to report failures. See `docs/SNOWFLAKE_LOGGING.md` for table layouts.
 
 ## Security checklist
 

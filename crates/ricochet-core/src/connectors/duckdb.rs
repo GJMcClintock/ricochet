@@ -247,10 +247,117 @@ impl DuckDbSource {
         Ok(())
     }
 
+    /// Create and populate the three DuckDB dbt stats tables in the configured schema.
+    pub async fn write_dbt_stats(
+        &self,
+        payload: &super::dbt_stats::DbtStatsPayload,
+    ) -> Result<(), ConnectorError> {
+        let stats = super::dbt_stats::normalize(payload);
+        let conn = self.connect()?;
+        for (table, ddl) in [
+            ("RICOCHET_DBT_RUNS", DBT_RUNS_DDL),
+            ("RICOCHET_DBT_NODE_RUNS", DBT_NODE_RUNS_DDL),
+            ("RICOCHET_DBT_LOGS", DBT_LOGS_DDL),
+        ] {
+            let sql = ddl.replace("{table}", &self.qualified(&self.schema, table));
+            conn.execute_batch(&sql)
+                .map_err(|e| ConnectorError::new(format!("DuckDB dbt stats DDL failed: {e}")))?;
+        }
+        let run = &stats.run;
+        let run_sql = format!(
+            "INSERT INTO {} (JOB_ID, WORKSPACE_ID, PROJECT_NAME, STATUS, EXIT_CODE, DURATION_MS, \
+             RUN_DURATION_MS, NODE_COUNT, FAILED_NODES, CREATED_AT) \
+             VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, CAST({} AS TIMESTAMPTZ))",
+            self.qualified(&self.schema, "RICOCHET_DBT_RUNS"),
+            duck_literal(&run.job_id),
+            duck_literal(&run.workspace_id),
+            duck_opt_literal(run.project_name.as_deref()),
+            duck_literal(&run.status),
+            duck_opt_i64(run.exit_code),
+            run.duration_ms,
+            run.run_duration_ms,
+            run.node_count,
+            run.failed_nodes,
+            duck_literal(&run.created_at.to_rfc3339()),
+        );
+        conn.execute_batch(&run_sql)
+            .map_err(|e| ConnectorError::new(format!("DuckDB dbt run insert failed: {e}")))?;
+
+        for chunk in stats.nodes.chunks(50) {
+            let rows: Vec<String> = chunk
+                .iter()
+                .map(|node| {
+                    format!(
+                        "({}, {}, {}, {}, {}, {}, {}, {}, CAST({} AS TIMESTAMPTZ))",
+                        duck_literal(&node.job_id),
+                        duck_literal(&node.workspace_id),
+                        duck_literal(&node.node_id),
+                        duck_literal(&node.status),
+                        node.runtime_seconds,
+                        duck_opt_literal(node.thread.as_deref()),
+                        duck_opt_i64(node.rows_affected),
+                        duck_opt_literal(node.error.as_deref()),
+                        duck_literal(&node.created_at.to_rfc3339()),
+                    )
+                })
+                .collect();
+            let sql = format!(
+                "INSERT INTO {} (JOB_ID, WORKSPACE_ID, NODE_ID, STATUS, RUNTIME_SECONDS, THREAD, \
+                 ROWS_AFFECTED, ERROR, CREATED_AT) VALUES {}",
+                self.qualified(&self.schema, "RICOCHET_DBT_NODE_RUNS"),
+                rows.join(", ")
+            );
+            conn.execute_batch(&sql)
+                .map_err(|e| ConnectorError::new(format!("DuckDB dbt node insert failed: {e}")))?;
+        }
+
+        for chunk in stats.logs.chunks(10) {
+            let rows: Vec<String> = chunk
+                .iter()
+                .map(|log| {
+                    format!(
+                        "({}, {}, {}, {}, CAST({} AS TIMESTAMPTZ))",
+                        duck_literal(&log.job_id),
+                        duck_literal(&log.workspace_id),
+                        duck_literal(log.stream),
+                        duck_literal(&log.content),
+                        duck_literal(&log.created_at.to_rfc3339()),
+                    )
+                })
+                .collect();
+            let sql = format!(
+                "INSERT INTO {} (JOB_ID, WORKSPACE_ID, STREAM, CONTENT, CREATED_AT) VALUES {}",
+                self.qualified(&self.schema, "RICOCHET_DBT_LOGS"),
+                rows.join(", ")
+            );
+            conn.execute_batch(&sql)
+                .map_err(|e| ConnectorError::new(format!("DuckDB dbt log insert failed: {e}")))?;
+        }
+        Ok(())
+    }
+
     pub async fn query_json(&self, sql: &str) -> Result<Vec<Map<String, Value>>, ConnectorError> {
         let conn = self.connect()?;
         Self::query_objects(&conn, sql)
     }
+}
+
+const DBT_RUNS_DDL: &str = "CREATE TABLE IF NOT EXISTS {table} (\
+    JOB_ID VARCHAR NOT NULL, WORKSPACE_ID VARCHAR, PROJECT_NAME VARCHAR, STATUS VARCHAR, \
+    EXIT_CODE BIGINT, DURATION_MS BIGINT, RUN_DURATION_MS BIGINT, NODE_COUNT BIGINT, \
+    FAILED_NODES BIGINT, CREATED_AT TIMESTAMPTZ)";
+const DBT_NODE_RUNS_DDL: &str = "CREATE TABLE IF NOT EXISTS {table} (\
+    JOB_ID VARCHAR NOT NULL, WORKSPACE_ID VARCHAR, NODE_ID VARCHAR, STATUS VARCHAR, \
+    RUNTIME_SECONDS DOUBLE, THREAD VARCHAR, ROWS_AFFECTED BIGINT, ERROR VARCHAR, \
+    CREATED_AT TIMESTAMPTZ)";
+const DBT_LOGS_DDL: &str = "CREATE TABLE IF NOT EXISTS {table} (\
+    JOB_ID VARCHAR NOT NULL, WORKSPACE_ID VARCHAR, STREAM VARCHAR, CONTENT VARCHAR, \
+    CREATED_AT TIMESTAMPTZ)";
+
+fn duck_opt_i64(value: Option<i64>) -> String {
+    value
+        .map(|v| v.to_string())
+        .unwrap_or_else(|| "NULL".into())
 }
 
 const AUDIT_RUNS_DDL: &str = "CREATE TABLE IF NOT EXISTS {table} (\
@@ -492,8 +599,44 @@ mod tests {
             .write_audit(&audit_run, &[log])
             .await
             .expect("write duckdb audit");
+        let dbt_job = uuid::Uuid::new_v4();
+        source
+            .write_dbt_stats(&crate::connectors::dbt_stats::DbtStatsPayload {
+                job_id: dbt_job,
+                workspace_id,
+                project_name: Some("analytics".into()),
+                run: serde_json::json!({"status": "success", "exit_code": 0}),
+                nodes: vec![serde_json::json!({
+                    "node_id": "model.a",
+                    "status": "success",
+                    "runtime_seconds": 1.25,
+                    "rows_affected": 3
+                })],
+                stdout: "line one\nline two".into(),
+                stderr: "warn".into(),
+            })
+            .await
+            .expect("write duckdb dbt stats");
 
         let conn = Connection::open(&path).unwrap();
+        let dbt_logs: Vec<String> = {
+            let mut stmt = conn
+                .prepare("SELECT CONTENT FROM mart.RICOCHET_DBT_LOGS WHERE JOB_ID = ? ORDER BY STREAM DESC")
+                .unwrap();
+            let rows = stmt
+                .query_map([dbt_job.to_string()], |row| row.get(0))
+                .unwrap();
+            rows.map(|r| r.unwrap()).collect()
+        };
+        assert_eq!(dbt_logs, vec!["line one\nline two", "warn"]);
+        let dbt_nodes: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM mart.RICOCHET_DBT_NODE_RUNS WHERE JOB_ID = ?",
+                [dbt_job.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(dbt_nodes, 1);
         let runs: i64 = conn
             .query_row(
                 "SELECT count(*) FROM mart.RICOCHET_SYNC_RUNS WHERE RUN_ID = ?",

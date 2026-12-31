@@ -88,6 +88,31 @@ fn sample_audit() -> (AuditRun, Vec<AuditRecord>) {
     (run, vec![log("A1", None), log("A2", Some("INVALID_FIELD"))])
 }
 
+fn sample_dbt_stats() -> ricochet::connectors::DbtStatsPayload {
+    ricochet::connectors::DbtStatsPayload {
+        job_id: Uuid::new_v4(),
+        workspace_id: Uuid::new_v4(),
+        project_name: Some("analytics".into()),
+        run: json!({
+            "status": "success",
+            "exit_code": 0,
+            "duration_ms": 12000,
+            "run_duration_ms": 9000,
+            "node_count": 1,
+            "failed_nodes": 0
+        }),
+        nodes: vec![json!({
+            "node_id": "model.accounts",
+            "status": "success",
+            "runtime_seconds": 1.5,
+            "thread": "Thread-1",
+            "rows_affected": 10
+        })],
+        stdout: "hello 'world'\nline".into(),
+        stderr: "warn".into(),
+    }
+}
+
 // ---------- BigQuery mock ----------
 
 #[derive(Clone, Default)]
@@ -239,6 +264,12 @@ async fn bigquery_jwt_query_columns_audit_and_polling() {
         .await
         .expect("BigQuery audit");
 
+    let dbt_stats = sample_dbt_stats();
+    source
+        .write_dbt_stats(&dbt_stats)
+        .await
+        .expect("BigQuery dbt stats");
+
     assert_eq!(state.token_calls.load(Ordering::SeqCst), 1, "token cached");
     let token_body = state.token_body.lock().unwrap().clone();
     let assertion = form_decode(&token_body).remove("assertion").unwrap();
@@ -279,6 +310,26 @@ async fn bigquery_jwt_query_columns_audit_and_polling() {
         .find(|t| t.starts_with("INSERT INTO") && t.contains("RICOCHET_RECORD_HISTORY"))
         .unwrap();
     assert_eq!(history_insert.matches("TIMESTAMP '").count(), 1);
+
+    for table in [
+        "RICOCHET_DBT_RUNS",
+        "RICOCHET_DBT_NODE_RUNS",
+        "RICOCHET_DBT_LOGS",
+    ] {
+        let qualified = format!("`test-project.analytics.{table}`");
+        assert!(texts
+            .iter()
+            .any(|t| t.starts_with("CREATE TABLE IF NOT EXISTS") && t.contains(&qualified)));
+        assert!(texts
+            .iter()
+            .any(|t| t.starts_with("INSERT INTO") && t.contains(&qualified)));
+    }
+    let dbt_log_insert = texts
+        .iter()
+        .find(|t| t.starts_with("INSERT INTO") && t.contains("RICOCHET_DBT_LOGS"))
+        .unwrap();
+    assert!(dbt_log_insert.contains("hello \\'world\\'\\nline"));
+    assert!(dbt_log_insert.contains("'stdout'") && dbt_log_insert.contains("'stderr'"));
 }
 
 // ---------- Databricks mock ----------
@@ -439,6 +490,10 @@ async fn databricks_oauth_statements_columns_and_audit() {
         .write_audit(&run, &records)
         .await
         .expect("Databricks audit");
+    source
+        .write_dbt_stats(&sample_dbt_stats())
+        .await
+        .expect("Databricks dbt stats");
 
     assert!(*state.saw_basic_auth.lock().unwrap());
     assert_eq!(state.token_calls.load(Ordering::SeqCst), 1);
@@ -464,6 +519,24 @@ async fn databricks_oauth_statements_columns_and_audit() {
         .iter()
         .any(|t| t.contains("`main`.`mart`.`RICOCHET_SYNC_RUNS`")));
     assert!(texts.iter().any(|t| t.contains("USING DELTA")));
+    for table in [
+        "RICOCHET_DBT_RUNS",
+        "RICOCHET_DBT_NODE_RUNS",
+        "RICOCHET_DBT_LOGS",
+    ] {
+        let qualified = format!("`main`.`mart`.`{table}`");
+        assert!(texts
+            .iter()
+            .any(|t| t.starts_with("CREATE TABLE IF NOT EXISTS") && t.contains(&qualified)));
+        assert!(texts
+            .iter()
+            .any(|t| t.starts_with("INSERT INTO") && t.contains(&qualified)));
+    }
+    let dbt_log_insert = texts
+        .iter()
+        .find(|t| t.starts_with("INSERT INTO") && t.contains("RICOCHET_DBT_LOGS"))
+        .unwrap();
+    assert!(dbt_log_insert.contains("hello \\'world\\'\\nline"));
 }
 
 // ---------- ClickHouse mock ----------
@@ -622,6 +695,65 @@ async fn clickhouse_http_query_columns_audit_and_json_each_row() {
         .unwrap();
     assert!(logs_insert.body.contains("\"RECORD_KEY\":\"A1\""));
     assert!(logs_insert.body.contains("\"ERROR\":\"INVALID_FIELD\""));
+
+    let dbt_stats = sample_dbt_stats();
+    source
+        .write_dbt_stats(&dbt_stats)
+        .await
+        .expect("ClickHouse dbt stats");
+    let requests = state.requests.lock().unwrap().clone();
+    let dbt_ddl: Vec<String> = requests
+        .iter()
+        .filter(|r| r.query_param.is_none())
+        .map(|r| r.body.clone())
+        .collect();
+    for table in [
+        "RICOCHET_DBT_RUNS",
+        "RICOCHET_DBT_NODE_RUNS",
+        "RICOCHET_DBT_LOGS",
+    ] {
+        assert!(dbt_ddl.iter().any(|s| {
+            s.starts_with("CREATE TABLE IF NOT EXISTS")
+                && s.contains(&format!("\"analytics\".\"{table}\""))
+        }));
+    }
+    let dbt_inserts: Vec<&ChRequest> = requests
+        .iter()
+        .filter(|r| {
+            r.query_param
+                .as_deref()
+                .is_some_and(|q| q.contains("FORMAT JSONEachRow") && q.contains("DBT"))
+        })
+        .collect();
+    assert_eq!(dbt_inserts.len(), 3, "run + node + logs inserts");
+    let dbt_run = dbt_inserts
+        .iter()
+        .find(|r| {
+            r.query_param
+                .as_deref()
+                .unwrap()
+                .contains("RICOCHET_DBT_RUNS")
+        })
+        .unwrap();
+    let run_row: Value = serde_json::from_str(dbt_run.body.trim()).unwrap();
+    assert_eq!(run_row["JOB_ID"], dbt_stats.job_id.to_string());
+    assert_eq!(run_row["PROJECT_NAME"], "analytics");
+    assert_eq!(run_row["NODE_COUNT"], 1);
+    let logs_insert = dbt_inserts
+        .iter()
+        .find(|r| r.body.contains("\"STREAM\":\"stdout\""))
+        .unwrap();
+    let log_rows: Vec<Value> = logs_insert
+        .body
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(log_rows.len(), 2);
+    let stdout_row = log_rows
+        .iter()
+        .find(|row| row["STREAM"] == "stdout")
+        .unwrap();
+    assert_eq!(stdout_row["CONTENT"], "hello 'world'\nline");
 }
 
 // ---------- Redshift (Postgres wire) and query helper ----------
@@ -763,6 +895,44 @@ async fn redshift_source_uses_postgres_wire_and_varchar_audit() {
         .await
         .unwrap();
     assert_eq!(history, 1);
+
+    let dbt_stats = sample_dbt_stats();
+    source
+        .write_dbt_stats(&dbt_stats)
+        .await
+        .expect("Redshift dbt stats");
+    source
+        .write_dbt_stats(&dbt_stats)
+        .await
+        .expect("Redshift idempotent dbt stats DDL");
+    let dbt_runs: i64 = sqlx::query_scalar("SELECT count(*) FROM mart.RICOCHET_DBT_RUNS")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(dbt_runs, 2);
+    let (project_name, status, exit_code): (String, String, Option<i64>) = sqlx::query_as(
+        "SELECT project_name, status, exit_code FROM mart.RICOCHET_DBT_RUNS \
+         WHERE job_id = $1 LIMIT 1",
+    )
+    .bind(dbt_stats.job_id.to_string())
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(project_name, "analytics");
+    assert_eq!(status, "success");
+    assert_eq!(exit_code, Some(0));
+    let content: String = sqlx::query_scalar(
+        "SELECT content FROM mart.RICOCHET_DBT_LOGS WHERE stream = 'stdout' LIMIT 1",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(content, "hello 'world'\nline");
+    let node_count: i64 = sqlx::query_scalar("SELECT count(*) FROM mart.RICOCHET_DBT_NODE_RUNS")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(node_count, 2);
     db.finish().await;
 }
 

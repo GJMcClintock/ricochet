@@ -881,3 +881,126 @@ async fn salesforce_bulk_upsert_and_update_clear_delete_flow() {
         Some("001INS4")
     );
 }
+
+#[tokio::test]
+async fn snowflake_dbt_stats_writeback_is_qualified_and_bounded() {
+    std::env::set_var("RICOCHET_ALLOW_LOOPBACK_CONNECTORS", "1");
+    let (base_url, mock) = spawn_snowflake_mock().await;
+    let config = SnowflakeConfig {
+        account: base_url,
+        user: "loader".into(),
+        private_key_pem: test_private_key_pem(),
+        warehouse: "COMPUTE_WH".into(),
+        database: "ANALYTICS".into(),
+        schema: "MART".into(),
+        role: Some("RICOCHET_ROLE".into()),
+    };
+    let source =
+        SnowflakeSource::new(config, reqwest::Client::new()).expect("construct Snowflake source");
+    let payload = ricochet::connectors::DbtStatsPayload {
+        job_id: Uuid::new_v4(),
+        workspace_id: Uuid::new_v4(),
+        project_name: Some("analytics".into()),
+        run: json!({
+            "status": "error",
+            "exit_code": 1,
+            "duration_ms": 12000,
+            "run_duration_ms": 9000,
+            "node_count": 2,
+            "failed_nodes": 1
+        }),
+        nodes: vec![
+            json!({
+                "node_id": "model.a",
+                "status": "success",
+                "runtime_seconds": 1.5,
+                "thread": "Thread-1",
+                "rows_affected": 10
+            }),
+            json!({
+                "node_id": "model.b",
+                "status": "error",
+                "error": "x".repeat(5000)
+            }),
+        ],
+        stdout: "hello\nworld".into(),
+        stderr: "warn".into(),
+    };
+    source
+        .write_dbt_stats(&payload)
+        .await
+        .expect("write Snowflake dbt stats");
+
+    let statements = mock.statements.lock().unwrap().clone();
+    let texts: Vec<String> = statements
+        .iter()
+        .map(|s| s["statement"].as_str().unwrap_or("").to_string())
+        .collect();
+    for table in [
+        "RICOCHET_DBT_RUNS",
+        "RICOCHET_DBT_NODE_RUNS",
+        "RICOCHET_DBT_LOGS",
+    ] {
+        let qualified = format!("ANALYTICS.MART.{table}");
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.starts_with("CREATE TABLE IF NOT EXISTS") && t.contains(&qualified)),
+            "missing Snowflake DDL for {qualified}"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.starts_with("INSERT INTO") && t.contains(&qualified)),
+            "missing Snowflake INSERT for {qualified}"
+        );
+    }
+    let run_insert = statements
+        .iter()
+        .find(|s| {
+            s["statement"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with("INSERT INTO ANALYTICS.MART.RICOCHET_DBT_RUNS")
+        })
+        .expect("dbt run insert");
+    let run_bindings = run_insert["bindings"].as_array().unwrap();
+    assert_eq!(run_bindings.len(), 10);
+    assert_eq!(run_bindings[2]["value"], "analytics");
+    assert_eq!(run_bindings[4]["type"], "FIXED");
+    assert_eq!(run_bindings[4]["value"], "1");
+    assert!(run_bindings[9]["value"].as_str().unwrap().contains('T'));
+
+    let node_statements: Vec<&Value> = statements
+        .iter()
+        .filter(|s| {
+            s["statement"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with("INSERT INTO ANALYTICS.MART.RICOCHET_DBT_NODE_RUNS")
+        })
+        .collect();
+    assert_eq!(node_statements.len(), 2);
+    let first = node_statements[0]["bindings"].as_array().unwrap();
+    assert_eq!(first.len(), 9);
+    assert_eq!(first[4]["type"], "REAL");
+    assert_eq!(first[4]["value"], "1.5");
+    assert_eq!(first[6]["value"], "10");
+    let second = node_statements[1]["bindings"].as_array().unwrap();
+    assert_eq!(second[6]["value"], Value::Null);
+    assert_eq!(second[7]["value"].as_str().unwrap().chars().count(), 4000);
+
+    let log_statements: Vec<&Value> = statements
+        .iter()
+        .filter(|s| {
+            s["statement"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with("INSERT INTO ANALYTICS.MART.RICOCHET_DBT_LOGS")
+        })
+        .collect();
+    assert_eq!(log_statements.len(), 2);
+    let log_bindings = log_statements[0]["bindings"].as_array().unwrap();
+    assert_eq!(log_bindings[2]["value"], "stdout");
+    assert_eq!(log_bindings[3]["value"], "hello\nworld");
+}
