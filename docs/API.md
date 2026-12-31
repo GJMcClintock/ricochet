@@ -186,6 +186,16 @@ let rows = query_warehouse_json(&connection_row, &cipher, &http_client, "SELECT 
 
 It decrypts the connection config by kind (Snowflake, Postgres, BigQuery, Databricks, Redshift, ClickHouse, DuckDB) and does not parse or enforce read-only SQL; SQL must be caller-controlled by trusted code, never raw user input. Demo/Salesforce connections are rejected.
 
+### Core dbt stats writer (`ricochet-core`)
+
+Hosted callers can write dbt run/node stats and stdout/stderr to a warehouse connection with `ricochet_core::connectors::write_dbt_stats` (`DbtStatsPayload`):
+
+```rust
+use ricochet_core::connectors::write_dbt_stats;
+```
+
+It writes idempotent `RICOCHET_DBT_RUNS`, `RICOCHET_DBT_NODE_RUNS`, and `RICOCHET_DBT_LOGS` tables to Snowflake, Postgres, Redshift, BigQuery, Databricks, ClickHouse, or feature-enabled DuckDB using the connection's configured namespace/overrides. Streams are capped at 2 MiB and node errors at 4000 chars; failures are returned to the caller as best-effort errors. See [`SNOWFLAKE_LOGGING.md`](SNOWFLAKE_LOGGING.md) for table layouts.
+
 ## Smart mapping
 
 | Method | Path | Body | Returns |

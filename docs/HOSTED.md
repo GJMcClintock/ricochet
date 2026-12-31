@@ -17,7 +17,20 @@ The included `Dockerfile` is a minimal multi-stage build (`rust:1-slim-bookworm`
 - **Self-host default:** Docker Compose. For a one-click hosted trial, the same Dockerfile works as a Render Blueprint web service + Render Postgres; Railway templates are a similar alternative. Both provision the app and database together.
 - **Hosted by you:** start on Render (simplest Blueprint/Postgres/HTTPS) or Fly.io Machines + Neon/Fly Managed Postgres (per-second compute, separate API/worker process groups, co-locate regions). Put Cloudflare in front for DNS, TLS, WAF, rate limiting, and Access.
 - **Cloudflare Containers (GA since April 2026):** a viable later target for the same image (Worker → Durable Object/Container → external Postgres) and for disposable dlt/dbt script runners. It is not the first hosted step: Workers/Containers still need an external Postgres, a Worker wrapper and container lifecycle code, and the Deploy to Cloudflare button is Worker-centric (public repo + Workers Builds). Containers connect to Postgres/TLS directly; Hyperdrive is a Workers binding, not a container-side pool.
-- **Scale-out path:** split the binary into API, scheduler, sync-worker, and script-runner roles backed by Postgres job leases (`FOR UPDATE SKIP LOCKED`). Run customer dlt/dbt scripts in disposable sandboxes (for example Cloudflare Sandboxes or per-job VMs), never in the control-plane container with `RICOCHET_ENCRYPTION_KEY` or the control-plane database URL. Repo-backed dbt docs and lineage are planned for that sandbox: with repo access, it runs `dbt compile` and `dbt docs generate` from the connected repository (optional `project_path` dbt root for monorepos; multiple dbt projects per repo, one runner project per workspace/kind/name, with `project_path` as the dbt root), then returns the manifest/catalog; Cloud builds/renders the hosted docs site and lineage graph from those artifacts. Manifest upload is an optional fallback for projects without repo access and does not use the sandbox. Until real adapters are wired the runner stays fail-closed (no live dbt execution is claimed). Raw manifests/logs are not stored in the control plane; generated docs HTML, lineage metadata, and capability URLs are kept in Cloud Postgres for the MVP.
+- **Scale-out path:** split the binary into API, scheduler, sync-worker, and script-runner roles backed by Postgres job leases (`FOR UPDATE SKIP LOCKED`). Run customer dlt/dbt scripts in disposable sandboxes (for example Cloudflare Sandboxes or per-job VMs), never in the control-plane container with `RICOCHET_ENCRYPTION_KEY` or the control-plane database URL. The hosted companion ships a generic isolated HTTP sandbox runner (`SANDBOX_BACKEND=http` plus the `runner/` service; `SANDBOX_BACKEND=disabled` is the fail-closed default) with per-runner/dbt-target credential injection; provider-specific Cloudflare/Fly lifecycle wrappers are optional deployment work. With repo access, the runner runs `dbt compile` and `dbt docs generate` from the connected repository (optional `project_path` dbt root for monorepos; multiple dbt projects per repo, one runner project per workspace/kind/name), then returns the manifest/catalog; Cloud builds/renders the hosted docs site and lineage graph from those artifacts. Manifest upload is an optional fallback for projects without repo access and does not use the sandbox. Raw manifests/logs are not stored in the control plane; generated docs HTML, lineage metadata, and capability URLs are kept in Cloud Postgres for the MVP.
+
+## Hosted companion (`ricochet-cloud`)
+
+The private companion builds on `ricochet-core` and includes:
+
+- Encrypted multi-warehouse connections: Snowflake, Postgres, BigQuery, Databricks, Redshift, ClickHouse, plus Salesforce/demo destinations; DuckDB is local-only and rejected.
+- Hosted reverse-ETL sync API (`/api/syncs`) with manual runs executed by a worker using the core engine and the `reverse_etl` observability target.
+- Per-runner and dbt-target credential injection; observability targets `reverse_etl` (audit tables) and `dbt` (`write_dbt_stats` -> `RICOCHET_DBT_RUNS`, `RICOCHET_DBT_NODE_RUNS`, `RICOCHET_DBT_LOGS`).
+- dlt native load metadata in the destination schema (`_dlt_loads`, `_dlt_pipeline_state`, `_dlt_version`) with an `/api/dlt/loads` reader.
+- Generic isolated HTTP sandbox runner (`SANDBOX_BACKEND=http` + `runner/` service; fail-closed `disabled` default). Provider-specific Cloudflare/Fly lifecycle wrappers are optional deployment work.
+- Rendered hosted dbt docs and lineage from sandbox-generated artifacts.
+
+These cloud features are not part of this repository's self-hosted build. Cloud warehouse connectors and sandbox/provider wrappers have not been verified against live accounts here; treat them as mock/local-tested until exercised in your environment.
 
 ### Cloudflare in front (recommended controls)
 
@@ -73,7 +86,7 @@ Do **not** set `RICOCHET_API_TOKEN` on a hosted multi-tenant deployment. It is a
 - `GET /healthz` and `GET /api/health` are unauthenticated and return `{"status":"ok","service":"ricochet","version":"..."}`. They do not check the database; use them for liveness and a Postgres check for readiness.
 - Set `RUST_LOG` (default `ricochet=info,tower_http=info`) and ship stdout/stderr logs.
 - Per-run history, per-record logs, and warehouse audit mirroring are available in-product. `sync_runs.logging_error` records non-fatal audit failures with the target connection name.
-- Cloud can write hosted dbt run/node stats and stdout/stderr logs through the public `ricochet_core::connectors::write_dbt_stats` helper (Snowflake, Postgres, Redshift, BigQuery, Databricks, ClickHouse, and DuckDB when the feature is enabled). It creates idempotent `RICOCHET_DBT_RUNS`, `RICOCHET_DBT_NODE_RUNS`, and `RICOCHET_DBT_LOGS` tables in the connection's configured namespace, caps streams at 2 MiB and errors at 4000 chars, and is best-effort: callers decide how to report failures. See `docs/SNOWFLAKE_LOGGING.md` for table layouts.
+- Cloud observability targets are `reverse_etl` (core audit mirror) and `dbt` (stats/logs). Cloud can write hosted dbt run/node stats and stdout/stderr logs through the public `ricochet_core::connectors::write_dbt_stats` helper (Snowflake, Postgres, Redshift, BigQuery, Databricks, ClickHouse, and DuckDB when the feature is enabled). It creates idempotent `RICOCHET_DBT_RUNS`, `RICOCHET_DBT_NODE_RUNS`, and `RICOCHET_DBT_LOGS` tables in the connection's configured namespace, caps streams at 2 MiB and errors at 4000 chars, and is best-effort: callers decide how to report failures. See `docs/SNOWFLAKE_LOGGING.md` for table layouts.
 
 ## Security checklist
 
@@ -81,7 +94,7 @@ Do **not** set `RICOCHET_API_TOKEN` on a hosted multi-tenant deployment. It is a
 - Put the service behind TLS; restrict Postgres network access.
 - Use a unique `RICOCHET_ENCRYPTION_KEY` per deployment and store it in a secret manager.
 - Use separate Snowflake roles and Salesforce connected apps per customer workspace; grant only the tables and objects each sync needs. Snowflake audit mirroring needs `CREATE TABLE` and `INSERT` in the configured schema.
-- Connector URLs are constrained (Snowflake account identifiers or loopback test URLs; Salesforce `*.salesforce.com` or loopback test URLs) to limit SSRF. In a public multi-tenant deployment, also apply network egress policy so loopback test URLs cannot reach control-plane or metadata services.
+- Connector URLs are constrained (Snowflake identifiers, Databricks `*.databricks.com`, Salesforce `*.salesforce.com`, Postgres/Redshift host rules, ClickHouse endpoints, DuckDB local file paths, or opt-in loopback test URLs) to limit SSRF. In a public multi-tenant deployment, also apply network egress policy so loopback test URLs cannot reach control-plane or metadata services.
 - Keep `RICOCHET_API_TOKEN` unset for multi-tenant hosting; provision tenants with `create-workspace`.
 - API key auth is bearer-token only in this build: no user accounts, sessions, RBAC, per-token scopes, expiry, or rotation/revoke API. Treat tokens as full, long-lived workspace credentials; rotate/revoke via `api_keys` SQL and put Cloudflare Access in front of the UI. A hosted product should add OIDC login with HttpOnly sessions and short-lived service tokens.
 - The UI stores its workspace token in browser `localStorage`. The app now serves a self-only CSP and security headers and loads no third-party assets; XSS would still expose the token, so this is acceptable only with the strict CSP, tight dependency review, and Access in front. Never put a token in a URL.
@@ -92,8 +105,8 @@ Do **not** set `RICOCHET_API_TOKEN` on a hosted multi-tenant deployment. It is a
 
 ## Current limits for hosted operation
 
-- No built-in usage metering, billing, SSO, or admin UI; provision and revoke via CLI/SQL.
+- No built-in usage metering, billing, entitlements, SSO, or admin UI in this build; provision and revoke via CLI/SQL.
 - Source fetches load all rows into memory; very large models need worker memory planning until streaming lands.
 - Cron schedules are 5-field and UTC only.
-- Live cloud connector behavior (Snowflake, Salesforce, BigQuery, Databricks, ClickHouse) and warehouse audit writeback have not been verified against production accounts in this build.
-- The sandboxed dbt runner (including repo-backed dbt docs and lineage generation) is planned/design only and fail-closed until real adapters are wired.
+- Live cloud connector behavior (Snowflake, Salesforce, BigQuery, Databricks, Redshift, ClickHouse, DuckDB) and warehouse audit writeback have not been verified against production accounts in this build; connectors are covered by local mock/DB tests.
+- The hosted sandbox runner is generic (`SANDBOX_BACKEND=http` + `runner/` service) and fail-closed (`disabled` by default). Provider-specific Cloudflare/Fly lifecycle wrappers are optional deployment work; hosted dbt/dlt execution and rendered docs + lineage are in the private cloud companion and not part of this OSS build.

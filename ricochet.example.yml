@@ -29,7 +29,9 @@ connections:
   #     password: ${POSTGRES_PASSWORD}
   #     ssl_mode: prefer       # disable | prefer | require
 
-  # Additional warehouse examples (uncomment one; secrets via env vars):
+  # Additional warehouse examples (uncomment one; secrets via env vars).
+  # These connectors are mock/local-tested, not live-provider-verified.
+  # DuckDB is local-only/self-hosted; hosted deployments reject it.
   # - name: bq_warehouse
   #   kind: bigquery
   #   config:
@@ -95,7 +97,8 @@ syncs:
     batch_size: 200
     parallelism: 4
     logging_enabled: true
-    # Optional dedicated audit/log warehouse (must be declared above or already exist):
+    # Optional dedicated audit/log warehouse (must be declared above or already exist).
+    # Mirrors RICOCHET_SYNC_RUNS, RICOCHET_RECORD_LOGS, and RICOCHET_RECORD_HISTORY.
     # logging_connection: warehouse
     # logging_database: ANALYTICS
     # logging_schema: AUDIT

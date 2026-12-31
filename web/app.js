@@ -214,7 +214,7 @@
   }
 
   function routeTag() {
-    return `<span class="route-tag"><span class="src">Snowflake</span><span aria-hidden="true">→</span><span class="dst">Salesforce</span></span>`;
+    return `<span class="route-tag"><span class="src">Warehouse</span><span aria-hidden="true">→</span><span class="dst">Salesforce</span></span>`;
   }
 
   const STATUS_LABELS = { success: "Success", partial: "Partial", failed: "Failed", running: "Running" };
@@ -223,9 +223,10 @@
     return `<span class="pill ${esc(status || "")}"><i></i>${esc(label)}</span>`;
   }
 
+  const KIND_LABELS = { snowflake: "Snowflake", postgres: "Postgres", bigquery: "BigQuery", databricks: "Databricks", redshift: "Redshift", clickhouse: "ClickHouse", duckdb: "DuckDB", salesforce: "Salesforce", demo: "Demo", slack: "Slack", teams: "Microsoft Teams", email: "Email" };
+  const WAREHOUSE_KINDS = ["snowflake", "postgres", "bigquery", "databricks", "redshift", "clickhouse", "duckdb"];
   function kindPill(kind) {
-    const labels = { snowflake: "Snowflake", postgres: "Postgres", bigquery: "BigQuery", databricks: "Databricks", redshift: "Redshift", clickhouse: "ClickHouse", duckdb: "DuckDB", salesforce: "Salesforce", demo: "Demo", slack: "Slack", teams: "Microsoft Teams", email: "Email" };
-    return `<span class="pill kind-${esc(kind)}">${esc(labels[kind] || kind)}</span>`;
+    return `<span class="pill kind-${esc(kind)}">${esc(KIND_LABELS[kind] || kind)}</span>`;
   }
 
   function actionPill(action) {
@@ -337,14 +338,14 @@
             ${routeTag()}
           </div>
           <h1 class="login-title">Warehouse truth, <em>deflected</em> into action.</h1>
-          <p class="login-copy">Open-source reverse ETL for deterministic Snowflake → Salesforce syncs. Hash-diffed rows, three-level field lineage, and audit tables you can query in your own warehouse.</p>
+          <p class="login-copy">Open-source reverse ETL for deterministic warehouse → Salesforce syncs. Hash-diffed rows, three-level field lineage, and audit tables you can query in your own warehouse.</p>
         </div>
         <div class="login-diagram" aria-hidden="true">
           <svg viewBox="0 0 560 132" role="img">
             <rect x="1" y="34" width="170" height="64" rx="3" fill="var(--rc-bg-surface)" stroke="var(--rc-border-strong)"/>
             <rect x="1" y="34" width="4" height="64" fill="var(--rc-secondary)"/>
-            <text x="18" y="58" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="600" letter-spacing="1.2" fill="var(--rc-ink-primary)">SNOWFLAKE</text>
-            <text x="18" y="77" font-family="IBM Plex Mono, monospace" font-size="9.5" fill="var(--rc-ink-muted)">raw → model → hash diff</text>
+            <text x="18" y="58" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="600" letter-spacing="1.2" fill="var(--rc-ink-primary)">WAREHOUSE</text>
+            <text x="18" y="77" font-family="IBM Plex Mono, monospace" font-size="9.5" fill="var(--rc-ink-muted)">Snowflake · Postgres · more</text>
             <path d="M171 66 H262 L322 26 H388" fill="none" stroke="var(--rc-ink-secondary)" stroke-width="1.5" stroke-dasharray="4 4"/>
             <path d="M322 26 L388 26" fill="none" stroke="var(--rc-accent)" stroke-width="2"/>
             <rect x="314" y="66" width="7" height="7" fill="var(--rc-accent)"/>
@@ -471,24 +472,26 @@
   function openSourceHtml() {
     const ossItems = [
       "Rust sync engine — one binary serves the API, UI, and scheduler.",
-      "Snowflake source → Salesforce destination (Bulk API 2.0).",
+      "Warehouse sources: Snowflake, Postgres, BigQuery, Databricks, Redshift, ClickHouse, and DuckDB (local-only, self-hosted feature).",
+      "Salesforce destination (Bulk API 2.0), plus demo source and destination.",
       "Sync modes insert, update, and upsert; initial hash-diff or full reload; removal behavior delete, clear, or keep.",
       "Three-level mappings: raw → model → destination.",
       "ricochet.yml + ricochet apply with strict schema validation, ${ENV_VAR} secrets, and dry-run.",
       "Slack, Teams, and SMTP notifications with a delivery log.",
       "Self-hosted UI and API, with Docker Compose.",
-      "Local audit logs in Postgres plus optional Snowflake audit writeback.",
-      "Basic lineage in record logs derived from mappings.",
+      "Local audit logs in Postgres plus configurable warehouse audit mirroring into RICOCHET_SYNC_RUNS, RICOCHET_RECORD_LOGS, and RICOCHET_RECORD_HISTORY (source warehouse or dedicated logging connection).",
+      "Core helpers for hosted callers: warehouse query reader and dbt stats/log writer (RICOCHET_DBT_RUNS, RICOCHET_DBT_NODE_RUNS, RICOCHET_DBT_LOGS).",
+      "Mapping-based lineage in record logs.",
     ];
     const cloudItems = [
-      "Managed multi-tenant hosting.",
-      "OIDC, SSO, and RBAC.",
-      "Automatic GitHub App pickup of ricochet.yml with push/PR previews, drift detection, approvals, and rollback.",
-      "Sandboxed BYO dbt/dlt runtime.",
-      "Repo-backed dbt docs site and lineage graph from sandboxed dbt compile/docs generate.",
-      "Full column-level lineage and impact analysis across raw → dbt/dlt → model → Salesforce.",
-      "Per-minute runtime with included minutes.",
-      "Longer retention and support.",
+      "Managed multi-tenant hosting with encrypted multi-warehouse connections (Snowflake, Postgres, BigQuery, Databricks, Redshift, ClickHouse; DuckDB local-only and rejected).",
+      "Hosted reverse-ETL sync API (/api/syncs) with manual runs through a worker using the core engine and reverse_etl observability target.",
+      "Observability targets: reverse_etl audit tables and dbt stats/logs via the core writer, with per-runner and dbt-target credential injection.",
+      "dlt native load metadata in the destination schema (_dlt_loads, _dlt_pipeline_state, _dlt_version) with an /api/dlt/loads reader.",
+      "Generic isolated HTTP sandbox runner (SANDBOX_BACKEND=http + runner/ service; fail-closed disabled default). Provider-specific Cloudflare/Fly lifecycle wrappers are optional deployment work.",
+      "Rendered hosted dbt docs and lineage from sandbox-generated artifacts.",
+      "OIDC/SSO/RBAC, GitHub App config pickup, and cross-system column-level lineage are on the hosted roadmap.",
+      "Billing and entitlement enforcement are not implemented in this build.",
     ];
     return `${heroHtml(
       "Open core",
@@ -496,12 +499,12 @@
       "Open-core, with a portable YAML boundary.",
       [
         { label: "Core · Apache-2.0", cls: "success" },
-        { label: "Cloud · planned", cls: "info" },
-        { label: "Plans to be announced", cls: "outline" },
+        { label: "Cloud · private companion", cls: "info" },
+        { label: "Billing not yet open", cls: "outline" },
       ]
     )}
     <div class="doc-section">
-      <div class="alert info"><div><div class="a-title">Scope of this build</div>Billing, entitlement enforcement, and cloud features are not implemented in this build yet. This page describes the intended boundary between this open-source repository and the private hosted companion.</div></div>
+      <div class="alert info"><div><div class="a-title">Scope of this build</div>This repository ships the Apache-2.0 core and self-hosted app. The private cloud companion adds managed hosting, multi-warehouse connections, hosted sync/dlt/dbt runners, and rendered docs + lineage; it is not required to self-host. Billing and entitlement enforcement are not implemented in this build yet.</div></div>
     </div>
     <div class="info-grid">
       <article class="card card-pad info-card">
@@ -511,9 +514,9 @@
         <ul class="info-list oss">${ossItems.map((item) => `<li>${esc(item)}</li>`).join("")}</ul>
       </article>
       <article class="card card-pad info-card">
-        <div class="row-between"><div class="mono-label">Cloud · private companion</div><span class="pill info">Planned</span></div>
+        <div class="row-between"><div class="mono-label">Cloud · private companion</div><span class="pill info">Private companion</span></div>
         <h3>What we charge for</h3>
-        <p class="help">Hosted automation, managed runtime, full lineage, and team controls. Not part of this OSS build.</p>
+        <p class="help">Hosted automation, managed runtime, observability, and team controls. Not part of this OSS build.</p>
         <ul class="info-list cloud">${cloudItems.map((item) => `<li>${esc(item)}</li>`).join("")}</ul>
       </article>
     </div>
@@ -523,15 +526,17 @@
       <p class="section-sub">The YAML format and CLI stay open. The hosted companion builds on the same engine and the same <code class="code-inline">ricochet.yml</code> contract.</p>
       <div class="card table-wrap" style="margin-top:16px">
         <table class="compare-table">
-          <thead><tr><th>Capability</th><th>Open-source core</th><th>Cloud companion <span class="pill sm info">planned</span></th></tr></thead>
+          <thead><tr><th>Capability</th><th>Open-source core</th><th>Cloud companion <span class="pill sm info">private</span></th></tr></thead>
           <tbody>
-            <tr><td>Sync engine and CLI</td><td>In this repo, Apache-2.0</td><td>Same engine, managed for you</td></tr>
-            <tr><td>Configuration</td><td><code class="code-inline">ricochet.yml</code> + <code class="code-inline">ricochet apply</code></td><td>Same YAML, picked up from GitHub App</td></tr>
-            <tr><td>Authentication and roles</td><td>Workspace API bearer tokens</td><td>OIDC, SSO, RBAC</td></tr>
-            <tr><td>Lineage</td><td>Mapping-based record-log lineage</td><td>Full column-level lineage + impact analysis</td></tr>
-            <tr><td>dbt and dlt</td><td>Bring your own, run it yourself</td><td>Sandboxed BYO runtime</td></tr>
-            <tr><td>Operations</td><td>Self-hosted, Docker Compose</td><td>Managed hosting, push/PR previews, drift detection, approvals, rollback</td></tr>
-            <tr><td>Runtime and retention</td><td>Your infrastructure, your retention</td><td>Per-minute runtime with included minutes, longer retention, support</td></tr>
+            <tr><td>Sync engine and CLI</td><td>In this repo, Apache-2.0</td><td>Same engine; hosted <code class="code-inline">/api/syncs</code> and worker runs (manual runs use the reverse_etl target)</td></tr>
+            <tr><td>Configuration</td><td><code class="code-inline">ricochet.yml</code> + <code class="code-inline">ricochet apply</code></td><td>Same YAML contract; GitHub App pickup and previews are roadmap</td></tr>
+            <tr><td>Connectors</td><td>Snowflake, Postgres, BigQuery, Databricks, Redshift, ClickHouse, DuckDB (self-hosted), Salesforce, demo</td><td>Encrypted multi-warehouse connections; DuckDB rejected (local-only)</td></tr>
+            <tr><td>Authentication and roles</td><td>Workspace API bearer tokens</td><td>Multi-tenant workspaces; OIDC/SSO/RBAC are roadmap</td></tr>
+            <tr><td>Lineage</td><td>Mapping-based record-log lineage</td><td>Rendered hosted dbt docs + lineage graph; cross-system column-level lineage is roadmap</td></tr>
+            <tr><td>dbt and dlt</td><td>Bring your own, run it yourself; core helpers for query and stats</td><td>Isolated HTTP sandbox runner (fail-closed default), per-job credential injection, dlt load metadata reader</td></tr>
+            <tr><td>Observability</td><td>Postgres logs + configurable warehouse audit mirror (RICOCHET_* tables)</td><td>reverse_etl and dbt targets (RICOCHET_DBT_* stats/logs)</td></tr>
+            <tr><td>Operations</td><td>Self-hosted, Docker Compose</td><td>Managed hosting and observability; GitHub App previews, drift detection, approvals, and rollback are roadmap</td></tr>
+            <tr><td>Runtime and retention</td><td>Your infrastructure, your retention</td><td>Managed hosting and support; retention and pricing to be announced</td></tr>
             <tr><td>Billing and entitlement enforcement</td><td>Not implemented in this build</td><td>Not implemented in this build</td></tr>
             <tr><td>Pricing</td><td>Free</td><td>Plans to be announced</td></tr>
           </tbody>
@@ -552,55 +557,57 @@
     return `${heroHtml(
       "Runtime & lineage",
       "Bring your own project. We run it in a sandbox and show the whole path.",
-      "BYO dbt and dlt projects execute in a disposable runner, and lineage joins raw sources, dbt/dlt assets, Ricochet models, and Salesforce fields into one graph.",
+      "BYO dbt and dlt projects execute in an isolated runner, observability lands in your warehouse, and rendered docs plus lineage show the path from raw sources to Salesforce fields.",
       [
-        { label: "dbt-oss runner · planned", cls: "warning" },
-        { label: "dlt sandbox · planned", cls: "warning" },
-        { label: "Full lineage · planned", cls: "warning" },
+        { label: "Isolated HTTP runner", cls: "success" },
+        { label: "dbt/dlt observability", cls: "success" },
+        { label: "Hosted docs + lineage", cls: "success" },
       ]
     )}
     <div class="doc-section">
-      <div class="alert info"><div><div class="a-title">Planned for the cloud companion</div>The sandboxed runtime and advanced lineage on this page are planned, not implemented in this OSS build. Record-log lineage derived from mappings is what ships today.</div></div>
+      <div class="alert info"><div><div class="a-title">Cloud companion capabilities</div>The OSS build ships mapping-based record-log lineage and core query/stats helpers. The hosted runner, sync API, observability targets, and rendered docs + lineage live in the private cloud companion and are not part of this OSS build.</div></div>
     </div>
     <div class="info-grid">
       <article class="card card-pad info-card">
-        <div class="row-between"><div class="mono-label">dbt</div><span class="pill warning">Planned</span></div>
+        <div class="row-between"><div class="mono-label">dbt</div><span class="pill success">Available in Cloud</span></div>
         <h3>Bring your own dbt</h3>
-        <p class="help">Connect a dbt repo or upload build artifacts. Cloud is designed to run it with an open-source <code class="code-inline">dbt-oss</code> runner (Apache-2.0); the runner stays fail-closed until real adapters are wired.</p>
+        <p class="help">Connect a dbt repo or upload build artifacts. Cloud runs open-source <code class="code-inline">dbt-oss</code> tooling in the isolated runner; the runner is disabled by default (fail-closed) until an operator enables <code class="code-inline">SANDBOX_BACKEND=http</code> with the <code class="code-inline">runner/</code> service.</p>
         <ul class="info-list cloud">
-          <li>With repo access, the sandbox runs <code class="code-inline">dbt compile</code> and <code class="code-inline">dbt docs generate</code> automatically — no manual artifact upload needed.</li>
+          <li>With repo access, the runner executes <code class="code-inline">dbt compile</code> and <code class="code-inline">dbt docs generate</code> automatically — no manual artifact upload needed.</li>
           <li>Set an optional dbt root path (<code class="code-inline">project_path</code>) for monorepos, and register multiple dbt projects per repo (one runner project per workspace/kind/name, with <code class="code-inline">project_path</code> as the dbt root).</li>
           <li>Manifest upload remains an optional fallback for projects without Cloud repo access and does not use the sandbox.</li>
-          <li>Derive model/table-level lineage and impact analysis from the generated artifacts; column-level lineage from compiled SQL is planned.</li>
+          <li>Cloud renders the hosted docs site and lineage graph from the generated artifacts; column-level lineage from compiled SQL remains planned.</li>
+          <li>Per-run and per-node stats plus stdout/stderr can be written to your warehouse as <code class="code-inline">RICOCHET_DBT_RUNS</code>, <code class="code-inline">RICOCHET_DBT_NODE_RUNS</code>, and <code class="code-inline">RICOCHET_DBT_LOGS</code> through the core <code class="code-inline">write_dbt_stats</code> helper.</li>
           <li>No dbt platform or dbt Cloud resale: only open-source dbt tooling is used.</li>
         </ul>
       </article>
       <article class="card card-pad info-card">
-        <div class="row-between"><div class="mono-label">dlt</div><span class="pill warning">Planned</span></div>
+        <div class="row-between"><div class="mono-label">dlt</div><span class="pill success">Available in Cloud</span></div>
         <h3>Bring your own dlt</h3>
-        <p class="help">Run open-source <code class="code-inline">dlt</code> (Apache-2.0) pipelines in a disposable sandbox.</p>
+        <p class="help">Run open-source <code class="code-inline">dlt</code> (Apache-2.0) pipelines in an isolated runner; native load metadata is read back from the destination schema.</p>
         <ul class="info-list cloud">
+          <li>dlt writes <code class="code-inline">_dlt_loads</code>, <code class="code-inline">_dlt_pipeline_state</code>, and <code class="code-inline">_dlt_version</code> in the destination schema; Cloud reads them through <code class="code-inline">/api/dlt/loads</code>.</li>
           <li>Capture pipeline schema and load metadata so dlt assets join the lineage graph.</li>
           <li>dltHub commercial toolkits and platform offerings are not bundled.</li>
-          <li>Each pipeline run is isolated and metered per minute.</li>
+          <li>Each pipeline run is isolated and receives credentials injected per runner.</li>
         </ul>
       </article>
     </div>
     <section class="doc-section">
       <div class="eyebrow">Sandbox model</div>
       <h2>Disposable runner, scoped access</h2>
-      <p class="section-sub">BYO code never runs inside the control plane. Each job gets its own throwaway environment with the minimum it needs.</p>
+      <p class="section-sub">BYO code never runs inside the control plane. Each job gets its own isolated environment with the minimum it needs.</p>
       <div class="info-grid">
-        <article class="card card-pad info-card"><div class="mono-label">01 / Isolation</div><h3>Disposable runner per job</h3><p class="help">Fresh runner for each job, torn down after it finishes.</p></article>
-        <article class="card card-pad info-card"><div class="mono-label">02 / Secrets</div><h3>No control-plane secrets</h3><p class="help">No control-plane DB credentials or master key inside the sandbox. Warehouse credentials are scoped and short-lived.</p></article>
-        <article class="card card-pad info-card"><div class="mono-label">03 / Network</div><h3>Default-deny egress</h3><p class="help">Outbound traffic is limited to an explicit allowlist; CPU, memory, and wall-clock time are capped.</p></article>
-        <article class="card card-pad info-card"><div class="mono-label">04 / Metering</div><h3>Per-minute metering</h3><p class="help">Runtime is measured per minute, with included minutes in hosted plans.</p></article>
+        <article class="card card-pad info-card"><div class="mono-label">01 / Isolation</div><h3>Isolated runner per job</h3><p class="help">BYO scripts execute in the separate <code class="code-inline">runner/</code> service, not in the control-plane container with the encryption key or control-plane database URL.</p></article>
+        <article class="card card-pad info-card"><div class="mono-label">02 / Secrets</div><h3>Scoped credential injection</h3><p class="help">Per-runner and dbt-target credential injection supplies only the connection config a job needs. No control-plane master key enters the sandbox.</p></article>
+        <article class="card card-pad info-card"><div class="mono-label">03 / Fail-closed</div><h3>Disabled by default</h3><p class="help"><code class="code-inline">SANDBOX_BACKEND</code> defaults to <code class="code-inline">disabled</code>; operators must deploy the runner service and opt in to <code class="code-inline">http</code> before any job can execute.</p></article>
+        <article class="card card-pad info-card"><div class="mono-label">04 / Providers</div><h3>Bring your own runtime</h3><p class="help">The HTTP runner is backend-agnostic. Provider-specific Cloudflare/Fly lifecycle wrappers are optional deployment work.</p></article>
       </div>
     </section>
     <section class="doc-section">
       <div class="eyebrow">Unified lineage</div>
       <h2>One graph from raw source to Salesforce field</h2>
-      <p class="section-sub">Overlay run history and changed fields, then answer the question that matters before shipping a change.</p>
+      <p class="section-sub">Rendered dbt docs and lineage join raw sources, dbt/dlt assets, Ricochet models, and Salesforce fields.</p>
       <div class="lineage-flow" role="img" aria-label="Lineage path from raw sources through dbt or dlt assets and Ricochet model to Salesforce fields">
         <div class="flow-node src"><div class="k">Raw</div><div class="v">Sources &amp; tables</div></div>
         <span class="flow-arrow" aria-hidden="true">→</span>
@@ -611,7 +618,7 @@
         <div class="flow-node dst"><div class="k">Destination</div><div class="v">Salesforce fields</div></div>
       </div>
       <div class="info-grid">
-        <article class="card card-pad info-card"><div class="row-between"><div class="mono-label">Graph</div><span class="pill warning">Planned</span></div><h3>Column-level lineage</h3><p class="help">Follow each column across raw sources, dbt/dlt assets, Ricochet models, and Salesforce fields.</p></article>
+        <article class="card card-pad info-card"><div class="row-between"><div class="mono-label">Graph</div><span class="pill success">Available in Cloud</span></div><h3>Rendered docs + lineage</h3><p class="help">Hosted dbt docs and a lineage graph built from sandbox-generated artifacts; cross-system column-level lineage remains planned.</p></article>
         <article class="card card-pad info-card"><div class="row-between"><div class="mono-label">History</div><span class="pill warning">Planned</span></div><h3>Run history overlay</h3><p class="help">See which runs touched an asset and which fields changed, backed by record logs.</p></article>
         <article class="card card-pad info-card"><div class="row-between"><div class="mono-label">Impact</div><span class="pill warning">Planned</span></div><h3>What breaks if this column changes?</h3><p class="help">Trace downstream models and Salesforce fields before a dbt change or sync update ships.</p></article>
       </div>
@@ -619,34 +626,34 @@
     <section class="doc-section">
       <div class="eyebrow">Runtime data &amp; docs</div>
       <h2>Stats go to your warehouse. Docs stay under your control.</h2>
-      <p class="section-sub">Planned for the hosted dbt runtime, not implemented in this OSS build. The control plane keeps orchestration metadata; customer data stays under customer controls.</p>
+      <p class="section-sub">Cloud companion features, not part of this OSS build. The control plane keeps orchestration metadata; customer data stays under customer controls.</p>
       <div class="info-grid">
         <article class="card card-pad info-card">
-          <div class="row-between"><div class="mono-label">dbt stats &amp; logs</div><span class="pill warning">Planned</span></div>
+          <div class="row-between"><div class="mono-label">dbt stats &amp; logs</div><span class="pill success">Available in Cloud</span></div>
           <h3>Logs go to your warehouse</h3>
-          <p class="help">When warehouse log/stats sync is enabled, per-run and per-node stats are synced into customer-owned Snowflake tables.</p>
+          <p class="help">When warehouse log/stats sync is enabled, per-run and per-node stats plus stdout/stderr are written into customer-owned warehouse tables (Snowflake, Postgres, Redshift, BigQuery, Databricks, ClickHouse, and feature-enabled DuckDB).</p>
           <ul class="info-list cloud">
-            <li>Planned <code class="code-inline">RICOCHET_DBT_*</code> tables hold runtime, status, rows affected where available, thread, and log excerpts or errors.</li>
-            <li>The hosted control plane retains only the orchestration and billing metadata it needs: run id, status, timestamps, billed runtime minutes, and config/commit reference.</li>
+            <li><code class="code-inline">RICOCHET_DBT_*</code> tables hold runtime, status, rows affected where available, thread, and log excerpts or errors.</li>
+            <li>The hosted control plane retains only the orchestration metadata it needs: run id, status, timestamps, and config/commit reference.</li>
             <li>Raw manifests and full dbt logs and profiles are not retained in the control plane. Retention and access stay under the customer's warehouse controls.</li>
           </ul>
-          <div class="runtime-flow" role="img" aria-label="dbt run flows to node timings, status, and logs, then to customer Snowflake stats tables">
-            <span class="rf-node src">dbt run</span><span class="rf-arrow" aria-hidden="true">→</span><span class="rf-node">node timings / status / logs</span><span class="rf-arrow" aria-hidden="true">→</span><span class="rf-node dst">customer Snowflake stats tables</span>
+          <div class="runtime-flow" role="img" aria-label="dbt run flows to node timings, status, and logs, then to customer warehouse stats tables">
+            <span class="rf-node src">dbt run</span><span class="rf-arrow" aria-hidden="true">→</span><span class="rf-node">node timings / status / logs</span><span class="rf-arrow" aria-hidden="true">→</span><span class="rf-node dst">customer warehouse stats tables</span>
           </div>
         </article>
         <article class="card card-pad info-card">
-          <div class="row-between"><div class="mono-label">dbt docs</div><span class="pill warning">Planned</span></div>
+          <div class="row-between"><div class="mono-label">dbt docs</div><span class="pill success">Available in Cloud</span></div>
           <h3>Versioned hosted docs site</h3>
           <p class="help">Docs generated from the customer's dbt project, tied to a commit, and served at a workspace docs URL with access control.</p>
           <ul class="info-list cloud">
-            <li>When Cloud has repo access, the sandbox runs <code class="code-inline">dbt compile</code> and <code class="code-inline">dbt docs generate</code> from the connected repository, then returns the manifest/catalog; Cloud builds/renders the hosted docs site and dbt lineage graph from those artifacts.</li>
+            <li>When Cloud has repo access, the runner executes <code class="code-inline">dbt compile</code> and <code class="code-inline">dbt docs generate</code> from the connected repository, then returns the manifest/catalog; Cloud renders the hosted docs site and lineage graph from those artifacts.</li>
             <li>Supports an optional <code class="code-inline">project_path</code> dbt root for monorepos and multiple dbt projects per repo.</li>
             <li>Manifest upload remains an optional fallback for projects without Cloud repo access and does not use the sandbox.</li>
             <li>Versioned by commit; private by default if desired, with auth in front of the workspace docs URL (for example Cloudflare Access).</li>
             <li>Generated docs HTML, lineage metadata, and capability URLs are kept in Cloud Postgres for the MVP; raw manifests and logs are not stored.</li>
           </ul>
           <div class="runtime-flow" role="img" aria-label="Connected dbt repo is compiled and docs-generated in the sandbox, then Cloud renders the hosted docs site and lineage from the returned artifacts">
-            <span class="rf-node src">connected dbt repo</span><span class="rf-arrow" aria-hidden="true">→</span><span class="rf-node">sandbox: dbt compile + docs generate</span><span class="rf-arrow" aria-hidden="true">→</span><span class="rf-node dst">Cloud renders docs + lineage</span>
+            <span class="rf-node src">connected dbt repo</span><span class="rf-arrow" aria-hidden="true">→</span><span class="rf-node">runner: dbt compile + docs generate</span><span class="rf-arrow" aria-hidden="true">→</span><span class="rf-node dst">Cloud renders docs + lineage</span>
           </div>
         </article>
       </div>
@@ -654,10 +661,11 @@
         <table class="compare-table">
           <thead><tr><th>Data</th><th>Where it lives</th></tr></thead>
           <tbody>
-            <tr><td>Orchestration and billing metadata</td><td>Hosted control plane: run id, status, timestamps, billed runtime minutes, config/commit reference</td></tr>
-            <tr><td>Per-run / per-node stats, timings, log excerpts, errors</td><td>Customer-owned Snowflake tables when warehouse log/stats sync is enabled</td></tr>
+            <tr><td>Orchestration metadata</td><td>Hosted control plane: run id, status, timestamps, config/commit reference</td></tr>
+            <tr><td>Per-run / per-node stats, timings, log excerpts, errors</td><td>Customer-owned warehouse tables (<code class="code-inline">RICOCHET_DBT_*</code>) when warehouse log/stats sync is enabled</td></tr>
+            <tr><td>dlt load metadata</td><td>Native <code class="code-inline">_dlt_loads</code>, <code class="code-inline">_dlt_pipeline_state</code>, and <code class="code-inline">_dlt_version</code> in the destination schema, read by <code class="code-inline">/api/dlt/loads</code></td></tr>
             <tr><td>Raw dbt manifests and full dbt logs/profiles</td><td>Not retained in the hosted control plane; customer-side retention and access controls apply</td></tr>
-            <tr><td>Generated docs HTML, lineage metadata, capability URLs</td><td>Stored in Cloud Postgres for the MVP; docs HTML is built/rendered by Cloud from artifacts returned by the sandbox (or optional manifest upload)</td></tr>
+            <tr><td>Generated docs HTML, lineage metadata, capability URLs</td><td>Stored in Cloud Postgres for the MVP; docs HTML is rendered by Cloud from artifacts returned by the sandbox (or optional manifest upload)</td></tr>
           </tbody>
         </table>
       </div>
@@ -666,7 +674,7 @@
       <article class="card card-pad info-card">
         <div class="eyebrow">Why sandboxing first</div>
         <h3>No BYO code execution without a sandbox</h3>
-        <p class="secondary" style="margin-top:8px;max-width:78ch">BYO dbt and dlt mean running user-supplied code near warehouse credentials and customer data. Before any of that ships, each job must run in a disposable sandbox with scoped, short-lived credentials, no access to control-plane secrets, default-deny egress, and hard resource limits. Otherwise arbitrary project code could read control-plane secrets, pivot into another workspace, or exhaust shared capacity. That is why the runner stays <span class="pill warning">planned</span> and fail-closed until the sandbox boundary and real adapters are wired.</p>
+        <p class="secondary" style="margin-top:8px;max-width:78ch">BYO dbt and dlt mean running user-supplied code near warehouse credentials and customer data. Each job runs in an isolated sandbox with credentials injected per runner/dbt target, no access to control-plane secrets, and resource limits. The generic HTTP runner (<code class="code-inline">SANDBOX_BACKEND=http</code> plus the <code class="code-inline">runner/</code> service) is fail-closed: <code class="code-inline">SANDBOX_BACKEND</code> defaults to <code class="code-inline">disabled</code> until an operator deploys and enables it. Provider-specific Cloudflare/Fly lifecycle wrappers are optional deployment work.</p>
         <div class="row" style="margin-top:16px"><a class="btn btn-primary" href="#/deploy-security">Deploy &amp; security <span class="arrow" aria-hidden="true">→</span></a><a class="btn" href="#/open-source">Open source vs Cloud</a></div>
       </article>
     </section>`;
@@ -684,14 +692,15 @@
       "Workloads are scoped to a workspace.",
       "CSP and security headers, with no third-party web assets.",
       "No-store API responses.",
-      "Connector URL allowlists: Slack, Teams, and Microsoft hosts; Salesforce domains; Snowflake identifiers.",
+      "Connector validation: Slack/Teams/Microsoft hosts, Salesforce and Databricks domains, Snowflake identifiers, Postgres/Redshift host rules, ClickHouse endpoints, and DuckDB local file paths (with loopback test overrides disabled by default).",
       "Connection and notification configs encrypted at rest with workspace-bound AAD.",
     ];
     const limits = [
       "Long-lived, full-scope API tokens; no OIDC sessions yet.",
       "Sync state, logs, and demo rows are plaintext in Postgres; only connection and notification configs are encrypted at rest.",
       "One deployment-wide encryption key.",
-      "No sandboxed runner yet.",
+      "The self-hosted app has no sandboxed runner; the cloud companion's generic HTTP runner is fail-closed (SANDBOX_BACKEND=disabled by default).",
+      "Live cloud connectors and provider-specific sandbox wrappers have not been verified against production accounts here.",
       "Cloudflare origin, Tunnel, and Access settings are operator-managed.",
     ];
     return `${heroHtml(
@@ -766,9 +775,9 @@
     </section>
     <section class="doc-section">
       <article class="card card-pad info-card">
-        <div class="eyebrow">On the hosted roadmap</div>
-        <h3>What the cloud companion adds</h3>
-        <p class="secondary" style="margin-top:8px;max-width:78ch">OIDC/SSO/RBAC sessions, per-workspace keys, sandboxed BYO dbt/dlt runtime, and managed multi-tenant hosting are on the hosted roadmap. They are not claims about this OSS build.</p>
+        <div class="eyebrow">In the cloud companion</div>
+        <h3>What the private cloud adds</h3>
+        <p class="secondary" style="margin-top:8px;max-width:78ch">Encrypted multi-warehouse connections (Snowflake, Postgres, BigQuery, Databricks, Redshift, ClickHouse; DuckDB rejected as local-only), a hosted <code class="code-inline">/api/syncs</code> API with worker runs using the <code class="code-inline">reverse_etl</code> target, <code class="code-inline">reverse_etl</code> and <code class="code-inline">dbt</code> observability targets, dlt native load metadata via <code class="code-inline">/api/dlt/loads</code>, a generic isolated HTTP runner (fail-closed <code class="code-inline">disabled</code> default), rendered hosted dbt docs + lineage, and per-runner/dbt-target credential injection. OIDC/SSO/RBAC, GitHub App pickup, provider-specific Cloudflare/Fly sandbox wrappers, and billing/entitlements remain roadmap or optional deployment work. None of this is required for self-hosting; live connectors are mock/local-tested, not live-provider-verified in this build.</p>
         <div class="row" style="margin-top:16px"><a class="btn btn-primary" href="#/open-source">Open source vs Cloud <span class="arrow" aria-hidden="true">→</span></a><a class="btn" href="#/runtime-lineage">Runtime &amp; lineage</a></div>
       </article>
     </section>`;
@@ -788,18 +797,17 @@
 
   function overviewHtml() {
     const o = state.overview || { connections: 0, syncs: 0, enabled_syncs: 0, runs: 0, failed_runs: 0, recent_runs: [] };
-    const snowflakeCount = state.connections.filter((c) => c.kind === "snowflake").length;
-    const postgresCount = state.connections.filter((c) => c.kind === "postgres").length;
+    const warehouseCounts = {};
+    state.connections.forEach((c) => {
+      if (WAREHOUSE_KINDS.includes(c.kind)) warehouseCounts[c.kind] = (warehouseCounts[c.kind] || 0) + 1;
+    });
+    const warehouseKinds = Object.keys(warehouseCounts);
     const salesforceCount = state.connections.filter((c) => c.kind === "salesforce").length;
     const demoCount = state.connections.filter((c) => c.kind === "demo").length;
-    const warehouseLabel = snowflakeCount ? "Snowflake" : postgresCount ? "Postgres" : "Snowflake";
-    const warehouseMeta = snowflakeCount && postgresCount
-      ? `${snowflakeCount} Snowflake · ${postgresCount} Postgres`
-      : snowflakeCount
-        ? `${snowflakeCount} conn · key-pair JWT`
-        : postgresCount
-          ? `${postgresCount} conn · password auth`
-          : demoCount ? "demo connector · hash diff" : "key-pair JWT / password";
+    const warehouseLabel = warehouseKinds.length === 1 ? KIND_LABELS[warehouseKinds[0]] : "Warehouse";
+    const warehouseMeta = warehouseKinds.length
+      ? warehouseKinds.map((k) => `${warehouseCounts[k]} ${KIND_LABELS[k]}`).join(" · ")
+      : demoCount ? "demo connector · hash diff" : "Snowflake, Postgres, BigQuery + more";
     const hasDemo = !!state.demo;
     const heroActions = [
       hasDemo
@@ -820,7 +828,7 @@
     const onboarding = !state.syncs.length ? `<div class="card" style="margin-top:16px">
       <div class="card-head"><h2>Bring up your first route</h2><span class="mono-label">3 moves</span></div>
       <div class="card-body grid" style="grid-template-columns:repeat(auto-fit,minmax(220px,1fr))">
-        <div><div class="mono-label">01 / Connect</div><p style="margin-top:6px;font-weight:500">Add Snowflake or Postgres + Salesforce</p><p class="help" style="margin-top:4px">Key-pair auth for Snowflake or password auth for Postgres. Client-credentials OAuth for Salesforce. Configs are encrypted at rest.</p></div>
+        <div><div class="mono-label">01 / Connect</div><p style="margin-top:6px;font-weight:500">Add a warehouse + Salesforce</p><p class="help" style="margin-top:4px">Snowflake, Postgres, BigQuery, Databricks, Redshift, ClickHouse, or self-hosted DuckDB. Salesforce uses client-credentials OAuth. Configs are encrypted at rest.</p></div>
         <div><div class="mono-label">02 / Map</div><p style="margin-top:6px;font-weight:500">Raw → model → destination</p><p class="help" style="margin-top:4px">Load schemas and let smart mapping line up columns; review every row before saving.</p></div>
         <div><div class="mono-label">03 / Sync</div><p style="margin-top:6px;font-weight:500">Pick a mode and schedule</p><p class="help" style="margin-top:4px">Upsert, insert, or update; hash-diff or full reload; deletes, clears, or keep.</p></div>
       </div>
@@ -834,9 +842,9 @@
     )}
     <section class="hero">
       <div>
-        <div class="eyebrow">${hasDemo ? "Demo lab ready" : "Snowflake → Salesforce first"}</div>
+        <div class="eyebrow">${hasDemo ? "Demo lab ready" : "Warehouse → Salesforce"}</div>
         <h2>${state.syncs.length ? "Your routes are armed." : "Route warehouse truth into the tools your team uses."}</h2>
-        <p>${state.syncs.length ? "Hash-diffed pushes, explicit field lineage, and warehouse audit tables. Pick a sync, run it, and inspect exactly which records moved." : "Start with the local demo lab to exercise a full sync loop, or connect a real Snowflake or Postgres warehouse and Salesforce org."}</p>
+        <p>${state.syncs.length ? "Hash-diffed pushes, explicit field lineage, and warehouse audit tables. Pick a sync, run it, and inspect exactly which records moved." : "Start with the local demo lab to exercise a full sync loop, or connect a warehouse (Snowflake, Postgres, BigQuery, Databricks, Redshift, ClickHouse, or self-hosted DuckDB) and Salesforce org."}</p>
         <div class="hero-actions">${heroActions}</div>
       </div>
       <div class="hero-panel">
@@ -1216,12 +1224,12 @@
   function viewConnections() {
     const cards = state.connections.length
       ? `<div class="conn-grid">${state.connections.map(connectionCard).join("")}</div>`
-      : `<div class="card"><div class="inline-empty">No connections yet. Add Snowflake or Postgres + Salesforce below, or let the demo lab create sandbox connectors.</div></div>`;
+      : `<div class="card"><div class="inline-empty">No connections yet. Add Snowflake, Postgres, or Salesforce below, create other warehouse kinds via the API or ricochet.yml, or let the demo lab create sandbox connectors.</div></div>`;
     const kind = state.connKind;
     const tabs = [["snowflake", "Snowflake"], ["postgres", "Postgres"], ["salesforce", "Salesforce"], ["demo", "Demo"]]
       .map(([k, label]) => `<button class="kind-tab ${kind === k ? "active" : ""}" type="button" data-kind-tab="${k}">${label}</button>`)
       .join("");
-    const inner = `${pageHead("Connections", "Connections", "Credentials are encrypted at rest with ChaCha20-Poly1305 and never returned by the API. Snowflake uses key-pair JWT, Postgres uses password auth, and Salesforce uses OAuth client credentials.")}
+    const inner = `${pageHead("Connections", "Connections", "Credentials are encrypted at rest with ChaCha20-Poly1305 and never returned by the API. Supported source kinds: Snowflake, Postgres, BigQuery, Databricks, Redshift, ClickHouse, and self-hosted DuckDB; destinations: Salesforce and Demo. Forms below cover Snowflake, Postgres, Salesforce, and Demo; add other warehouse kinds via POST /api/connections or ricochet.yml.")}
       ${cards}
       <div class="card" style="margin-top:18px" id="add-connection">
         <div class="card-head"><div><h2>Add a connection</h2><div class="help" style="margin-top:2px">One connection can back many syncs. Names are unique per workspace.</div></div></div>
@@ -1553,7 +1561,7 @@
           <div class="card">
             <div class="card-head"><h2>What is real here?</h2></div>
             <div class="card-body stack-sm">
-              <p class="help">The engine, control-plane state, batch/parallel scheduler, run records, and log rows are the production code paths. Only the Snowflake and Salesforce network calls are replaced by the demo connectors backed by this workspace’s metadata database.</p>
+              <p class="help">The engine, control-plane state, batch/parallel scheduler, run records, and log rows are the production code paths. Only external warehouse and Salesforce network calls are replaced by the demo connectors backed by this workspace’s metadata database.</p>
               <p class="help">Demo destination keys beginning with <span class="code-inline">FAIL-</span> or website values containing <span class="code-inline">fail.example</span> are rejected on purpose so you can test failures and retries.</p>
             </div>
           </div>
@@ -1597,8 +1605,6 @@
   function emptyMapping() {
     return { raw_column: "", model_column: "", destination_field: "" };
   }
-
-  const WAREHOUSE_KINDS = ["snowflake", "postgres", "bigquery", "databricks", "redshift", "clickhouse", "duckdb"];
 
   function usableAsSource(c) {
     return WAREHOUSE_KINDS.includes(c.kind) || (c.kind === "demo" && c.demo_role !== "destination");
@@ -1779,7 +1785,7 @@
 
     return `<a class="crumb" href="#/syncs"><span aria-hidden="true">←</span> All syncs</a>
       ${pageHead(editing ? "Sync builder / edit" : "Sync builder / new", editing ? `Edit ${esc(f.name || "sync")}` : "New sync", "Define the route, the write contract, and the raw → model → destination mapping. Save, then run it from the sync list or demo lab.")}
-      ${noConnections ? `<div class="alert info" style="margin-bottom:16px"><div><div class="a-title">Connections needed</div><div>Add one source connection (Snowflake, Postgres, or the demo lab) and one destination connection (Salesforce, or the demo lab) before saving. <a href="#/connections" style="text-decoration:underline">Open connections</a> or <a href="#/demo" style="text-decoration:underline">set up the demo lab</a>.</div></div></div>` : ""}
+      ${noConnections ? `<div class="alert info" style="margin-bottom:16px"><div><div class="a-title">Connections needed</div><div>Add one warehouse source (Snowflake, Postgres, BigQuery, Databricks, Redshift, ClickHouse, self-hosted DuckDB, or the demo lab) and one destination connection (Salesforce, or the demo lab) before saving. <a href="#/connections" style="text-decoration:underline">Open connections</a> or <a href="#/demo" style="text-decoration:underline">set up the demo lab</a>.</div></div></div>` : ""}
       <form id="sync-form" novalidate>
         <div class="stack">
           <section class="card">

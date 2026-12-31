@@ -68,7 +68,7 @@ notifications:
     enabled: true                # default if omitted
 ```
 
-Defaults for omitted sync fields match the API: `delete_behavior: ignore`, `initial_sync_mode: hash_diff`, no schedule, `batch_size: 200`, `parallelism: 4`, logging and enabled true, and no logging target/overrides (mirror to source connection). `logging_connection` references a warehouse connection by name (declared in the file or already in the workspace); `logging_database`/`logging_schema` require it and must be simple identifiers. See [`SNOWFLAKE_LOGGING.md`](SNOWFLAKE_LOGGING.md).
+Defaults for omitted sync fields match the API: `delete_behavior: ignore`, `initial_sync_mode: hash_diff`, no schedule, `batch_size: 200`, `parallelism: 4`, logging and enabled true, and no logging target/overrides (mirror to source connection). `logging_connection` references a warehouse connection by name (declared in the file or already in the workspace); `logging_database`/`logging_schema` require it and must be simple identifiers. DuckDB connections are local-only for self-hosted installs and are rejected by hosted deployments. See [`SNOWFLAKE_LOGGING.md`](SNOWFLAKE_LOGGING.md).
 
 Notification defaults: `events: [failed, partial]` (success is opt-in) and `enabled: true`. `config` uses the same shapes as the API: `{webhook_url}` for `slack` and `teams`; `{host, port, username?, password?, from, to, tls?}` for `email` (`tls` defaults to `starttls`; username/password are optional together). `apply` normalizes defaults (for example email `tls: starttls`) before sending. Config validation is enforced by the API.
 
@@ -133,5 +133,5 @@ Use `--dry-run` on pull requests and a protected environment with required revie
 
 - No delete/prune, no connection config updates, no drift reporting beyond the printed plan.
 - Notification channels are never pruned; removing one from YAML leaves it in the workspace (delete it from the UI or API).
-- No dbt/dlt job definitions yet; this version covers connections, syncs, and notifications. A dbt project root path (`project_path`) and multiple dbt projects per repo are planned Cloud runner options, not part of this YAML file yet.
+- No dbt/dlt job definitions yet; this version covers connections, syncs, and notifications. A dbt project root path (`project_path`) and multiple dbt projects per repo are Cloud runner options, not part of this YAML file yet. Hosted BYO dbt/dlt execution runs in the cloud companion's isolated HTTP runner (fail-closed `disabled` default).
 - Apply needs a reachable API and a workspace API token; it does not connect directly to Postgres.
